@@ -50,12 +50,22 @@ class ZoneOrderService
                 : (int) (Location::where('is_central_warehouse', true)->value('id') ?? Location::value('id'));
 
             $folio = 'PED-'.now()->format('Ymd').'-'.Str::upper(Str::random(4));
+            $sellerAssignedZoneId = ! empty($data['seller_assigned_zone_id'])
+                ? (int) $data['seller_assigned_zone_id']
+                : null;
+            $isCrossZone = (bool) ($data['is_cross_zone'] ?? false);
+            if ($sellerAssignedZoneId && $customer->zone_id && $sellerAssignedZoneId !== (int) $customer->zone_id) {
+                $isCrossZone = true;
+            }
 
             $order = ZoneOrder::create([
                 'folio' => $folio,
                 'client_uuid' => $data['client_uuid'],
                 'customer_id' => $customer->id,
                 'zone_id' => $data['zone_id'] ?? $customer->zone_id,
+                'seller_assigned_zone_id' => $sellerAssignedZoneId,
+                'is_cross_zone' => $isCrossZone,
+                'cross_zone_reason' => $isCrossZone ? ($data['cross_zone_reason'] ?? 'Cobertura de otra zona') : null,
                 'warehouse_location_id' => $warehouseId,
                 'seller_user_id' => $userId,
                 'status' => 'confirmed',
@@ -133,7 +143,7 @@ class ZoneOrderService
                 $this->recalculateCustomerBalance($customer);
             }
 
-            return $order->fresh(['customer', 'zone', 'items.product', 'items.presentation', 'payments']);
+            return $order->fresh(['customer', 'zone', 'sellerAssignedZone', 'warehouseLocation', 'items.product', 'items.presentation', 'payments']);
         });
 
         $this->broadcastOrderEvent($order, 'created');
@@ -160,7 +170,7 @@ class ZoneOrderService
             $this->broadcastOrderEvent($order->fresh(), 'picking');
         }
 
-        return $order->fresh(['customer', 'zone', 'items.product', 'items.presentation']);
+        return $order->fresh(['customer', 'zone', 'sellerAssignedZone', 'warehouseLocation', 'items.product', 'items.presentation']);
     }
 
     /**
@@ -239,7 +249,7 @@ class ZoneOrderService
 
             $this->recalculateCustomerBalance($order->customer);
 
-            return $order->fresh(['customer', 'zone', 'items.product', 'items.presentation']);
+            return $order->fresh(['customer', 'zone', 'sellerAssignedZone', 'warehouseLocation', 'items.product', 'items.presentation']);
         });
 
         $this->broadcastOrderEvent($updated, 'ready_for_route');
@@ -308,7 +318,7 @@ class ZoneOrderService
                 ], $userId, false);
             }
 
-            return $order->fresh(['customer', 'zone', 'items.product', 'items.presentation', 'payments']);
+            return $order->fresh(['customer', 'zone', 'sellerAssignedZone', 'warehouseLocation', 'items.product', 'items.presentation', 'payments']);
         });
 
         $this->broadcastOrderEvent($updated, 'delivered');

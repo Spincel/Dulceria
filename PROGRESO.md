@@ -47,12 +47,12 @@ Sistema web moderno (**Laravel 13 + Vue 3 + Inertia.js + Tailwind CSS v4 + PWA O
   - [x] Traspasos (`/transfers`) con pestaña de **Flotilla** integrada, alta rápida de vehículos, escáner USB, comparativa Origen vs Destino y línea de tiempo (`Solicitado → En Tránsito → Recibido`).
   - [x] Tablero Principal en vivo (`/`) con gráficas (`Chart.js`) y Campana Global de Notificaciones.
 
-### Etapa 2 — Vendedores de Zona Offline, Surtido en Vivo, Pagos y Entregas (COMPLETADA)
-- [x] Tablas y modelos: `zones`, `customers`, `zone_orders`, `zone_order_items`, `order_payments`.
-- [x] Sync API idempotente (`client_uuid` en `/api/zona/bootstrap` y `/api/zona/sync`) + WebSockets en tiempo real (`ZoneOrderUpdated` sobre Laravel Reverb canal `warehouse.fulfillment`).
-- [x] PWA Offline-First en IndexedDB (`Dexie.js`, `/zona`, `Zona/App.vue`) para celular/tablet del vendedor de zona (descarga catálogo/clientes y registra pedidos/anticipos sin señal, auto-sincronizando al recuperar internet).
-- [x] Tablero de surtido en vivo en Almacén General (`/warehouse/fulfillment`, `Warehouse/Fulfillment.vue`) con alerta sonora/visual, checklist con escáner USB, apartado automático (`quantity_reserved`) y asignación de vehículo/chofer de `vehicles`.
-- [x] Cartera de clientes/rutas (`/customers`) y seguimiento de pedidos, abonos/pagos y confirmación de entrega con firma digital (`/orders`).
+### Etapa 2 — Vendedores de Zona Offline, Surtido en Vivo, Mapas, Pagos y Entregas (COMPLETADA)
+- [x] Tablas y modelos: `zones`, `customers` (con `rfc`, `latitude`, `longitude`), `locations` (coordenadas Matriz/Almacén), `users.assigned_zone_id`, `zone_orders` (con `seller_assigned_zone_id`, `is_cross_zone`, `cross_zone_reason`), `zone_order_items`, `order_payments`.
+- [x] Sync API idempotente (`client_uuid` en `/api/zona/bootstrap` y `/api/zona/sync`) + WebSockets en tiempo real (`ZoneOrderUpdated` sobre Laravel Reverb canal `warehouse.fulfillment`, con notificaciones en vivo tanto para Almacén como para el Vendedor de Zona cuando se inicia surtido o sale a ruta).
+- [x] PWA Offline-First en IndexedDB (`Dexie.js`, `/zona`, `Zona/App.vue`) sin cliente preseleccionado por defecto, con visibilidad abierta de todos los clientes de cualquier zona y alerta automática `"Otra Zona"` + motivo (vacaciones/apoyo) cuando difiere de la zona asignada al vendedor.
+- [x] Registro/edición de clientes con mapa interactivo Leaflet (`LocationPickerMap.vue`): establecimiento, responsable, teléfono, RFC opcional, búsqueda de dirección, GPS actual, pin arrastrable y crédito en bloque administrativo reservado para gerencia (`/customers`).
+- [x] Mapa de ubicación y trazado de ruta (`OrderRouteMapModal.vue`) en Almacén (`/warehouse/fulfillment`), Vendedor (`/zona`) y Pedidos (`/orders`) con origen Almacén o GPS actual, distancia/ruta por calles (OSRM) y apertura directa en Google Maps / Waze.
 
 ### Pendiente (Siguientes Etapas)
 - **Etapa 3:** POS Matriz y Sucursales (lector USB, cortes X/Z, tickets térmicos).

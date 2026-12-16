@@ -2,10 +2,13 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
 import {
+    AlertTriangle,
     BellRing,
     CheckCircle2,
     ClipboardCheck,
     Clock,
+    MapPin,
+    Navigation,
     Package,
     RefreshCw,
     ScanBarcode,
@@ -15,13 +18,31 @@ import {
     X,
 } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
+import OrderRouteMapModal from '../../Components/OrderRouteMapModal.vue';
 import { echo } from '../../echo';
 import { useBarcodeScanner } from '../../composables/useBarcodeScanner';
 
 const props = defineProps({
     orders: Array,
     vehicles: Array,
+    warehouse: Object,
 });
+
+const routeModalOpen = ref(false);
+const routeModalOrder = ref(null);
+const routeModalMultiOrders = ref([]);
+
+const openOrderRoute = (order) => {
+    routeModalOrder.value = order;
+    routeModalMultiOrders.value = [];
+    routeModalOpen.value = true;
+};
+
+const openAllRoutesMap = () => {
+    routeModalOrder.value = null;
+    routeModalMultiOrders.value = filteredOrders.value;
+    routeModalOpen.value = true;
+};
 
 const activeColumn = ref('all');
 const liveAlertText = ref('');
@@ -233,14 +254,24 @@ const money = (v) =>
                 </button>
             </div>
 
-            <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                @click="router.reload({ only: ['orders'] })"
-            >
-                <RefreshCw class="h-3.5 w-3.5" />
-                Refrescar Cola
-            </button>
+            <div class="flex flex-wrap gap-2">
+                <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                    @click="openAllRoutesMap"
+                >
+                    <Navigation class="h-3.5 w-3.5" />
+                    Ver Mapa General de Rutas
+                </button>
+                <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    @click="router.reload({ only: ['orders'] })"
+                >
+                    <RefreshCw class="h-3.5 w-3.5" />
+                    Refrescar Cola
+                </button>
+            </div>
         </section>
 
         <!-- Lista de pedidos para surtir -->
@@ -257,10 +288,20 @@ const money = (v) =>
                             <span class="rounded-full px-2.5 py-0.5 text-[11px] font-bold" :class="statusBadge[order.status]?.cls">
                                 {{ statusBadge[order.status]?.label || order.status }}
                             </span>
+                            <span
+                                v-if="order.is_cross_zone"
+                                class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-800"
+                            >
+                                <AlertTriangle class="h-3 w-3" /> Otra Zona {{ order.cross_zone_reason ? `(${order.cross_zone_reason})` : '' }}
+                            </span>
                         </div>
                         <p class="mt-1 text-sm font-bold text-slate-900">{{ order.customer_name }}</p>
                         <p class="text-xs text-slate-500">
                             {{ order.zone_name }} • Pedido: {{ order.ordered_at }}
+                        </p>
+                        <p class="text-[11px] text-slate-600 flex items-center gap-1 mt-0.5">
+                            <MapPin class="h-3.5 w-3.5 text-violet-600 shrink-0" />
+                            <span>{{ order.customer_address || 'Sin dirección' }}</span>
                         </p>
                     </div>
 
@@ -315,7 +356,16 @@ const money = (v) =>
                 </div>
 
                 <!-- Botones de flujo -->
-                <div class="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+                <div class="flex flex-wrap justify-between items-center gap-2 pt-2 border-t border-slate-100">
+                    <button
+                        type="button"
+                        class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                        @click="openOrderRoute(order)"
+                    >
+                        <Navigation class="h-3.5 w-3.5" /> Mapa / Cómo Llegar
+                    </button>
+
+                    <div class="flex flex-wrap justify-end gap-2">
                     <button
                         v-if="order.status === 'confirmed'"
                         type="button"
@@ -346,6 +396,7 @@ const money = (v) =>
                     <span v-if="order.status === 'in_delivery'" class="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700">
                         <CheckCircle2 class="h-4 w-4" /> En ruta de entrega ({{ order.dispatched_at }})
                     </span>
+                    </div>
                 </div>
             </article>
 
@@ -393,5 +444,13 @@ const money = (v) =>
                 </form>
             </div>
         </div>
+
+        <OrderRouteMapModal
+            :open="routeModalOpen"
+            :order="routeModalOrder"
+            :orders="routeModalMultiOrders"
+            :warehouse="props.warehouse"
+            @close="routeModalOpen = false"
+        />
     </AppLayout>
 </template>

@@ -156,4 +156,71 @@ class Etapa2ZoneOrdersTest extends TestCase
         $this->assertSame('cancelled', $order->fresh()->status);
         $this->assertSame(0, $stock->fresh()->quantity_reserved);
     }
+
+    public function test_customer_with_map_coordinates_and_cross_zone_order_flag(): void
+    {
+        $this->seed(DulceriaInitialSeeder::class);
+
+        $norte = \App\Models\Zone::where('code', 'ZN-NTE')->firstOrFail();
+        $sur = \App\Models\Zone::where('code', 'ZN-SUR')->firstOrFail();
+
+        $this->post('/customers', [
+            'zone_id' => $sur->id,
+            'name' => 'Dulcería Los Arcos',
+            'business_type' => 'Dulcería menor',
+            'contact_name' => 'Pedro López',
+            'phone' => '3311223344',
+            'rfc' => 'LOPP800101ABC',
+            'address' => 'Av. Vallarta #2500, Guadalajara',
+            'latitude' => 20.6742100,
+            'longitude' => -103.3875400,
+            'price_tier' => 'zone',
+            'credit_limit' => 0,
+        ])->assertRedirect();
+
+        $customer = Customer::where('name', 'Dulcería Los Arcos')->firstOrFail();
+        $this->assertSame('LOPP800101ABC', $customer->rfc);
+        $this->assertEquals(20.67421, (float) $customer->latitude);
+        $this->assertEquals(-103.38754, (float) $customer->longitude);
+
+        $this->put("/customers/{$customer->id}", [
+            'zone_id' => $sur->id,
+            'name' => 'Dulcería Los Arcos Matriz',
+            'business_type' => 'Dulcería menor',
+            'contact_name' => 'Pedro López',
+            'phone' => '3311223344',
+            'rfc' => 'LOPP800101ABC',
+            'address' => 'Av. Vallarta #2505, Guadalajara',
+            'latitude' => 20.6743000,
+            'longitude' => -103.3876000,
+            'price_tier' => 'zone',
+        ])->assertRedirect();
+        $this->assertSame('Dulcería Los Arcos Matriz', $customer->fresh()->name);
+
+        $almacen = Location::where('is_central_warehouse', true)->firstOrFail();
+        $product = Product::where('sku', 'DLR-MAZ-30')->with('presentations')->firstOrFail();
+        $bolsa = $product->presentations->where('conversion_factor', 1)->firstOrFail();
+
+        $uuid = (string) Str::uuid();
+        $this->postJson('/api/zona/sync', [
+            'orders' => [
+                [
+                    'client_uuid' => $uuid,
+                    'customer_id' => $customer->id,
+                    'warehouse_location_id' => $almacen->id,
+                    'seller_assigned_zone_id' => $norte->id,
+                    'cross_zone_reason' => 'Cubriendo vacaciones',
+                    'payment_terms' => 'cash',
+                    'items' => [
+                        ['product_id' => $product->id, 'presentation_id' => $bolsa->id, 'quantity' => 5],
+                    ],
+                ],
+            ],
+        ])->assertOk();
+
+        $order = ZoneOrder::where('client_uuid', $uuid)->firstOrFail();
+        $this->assertTrue($order->is_cross_zone);
+        $this->assertSame($norte->id, $order->seller_assigned_zone_id);
+        $this->assertSame('Cubriendo vacaciones', $order->cross_zone_reason);
+    }
 }

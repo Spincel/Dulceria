@@ -12,6 +12,8 @@ class Location extends Model
         'name',
         'type',
         'address',
+        'latitude',
+        'longitude',
         'phone',
         'is_central_warehouse',
         'allows_pos',
@@ -21,6 +23,8 @@ class Location extends Model
     protected function casts(): array
     {
         return [
+            'latitude' => 'float',
+            'longitude' => 'float',
             'is_central_warehouse' => 'boolean',
             'allows_pos' => 'boolean',
             'is_active' => 'boolean',

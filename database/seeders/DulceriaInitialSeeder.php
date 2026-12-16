@@ -29,6 +29,8 @@ class DulceriaInitialSeeder extends Seeder
                 'name' => 'Almacén General (Matriz)',
                 'type' => 'almacen_general',
                 'address' => 'Bodega Principal - Recepción de Tráilers',
+                'latitude' => 20.6668200,
+                'longitude' => -103.3502000,
                 'is_central_warehouse' => true,
                 'allows_pos' => false,
                 'is_active' => true,
@@ -105,15 +107,15 @@ class DulceriaInitialSeeder extends Seeder
 
         Customer::updateOrCreate(
             ['name' => 'Dulcería La Piñata Feliz'],
-            ['zone_id' => $zonaCentro->id, 'business_type' => 'Dulcería menor', 'contact_name' => 'Doña Rosa', 'phone' => '3310001122', 'address' => 'Calle Juárez #88', 'price_tier' => 'zone', 'credit_limit' => 8000]
+            ['zone_id' => $zonaCentro->id, 'business_type' => 'Dulcería menor', 'contact_name' => 'Doña Rosa', 'phone' => '3310001122', 'address' => 'Calle Juárez #88', 'latitude' => 20.6752100, 'longitude' => -103.3474000, 'price_tier' => 'zone', 'credit_limit' => 8000]
         );
         Customer::updateOrCreate(
             ['name' => 'Abarrotes Don Pepe'],
-            ['zone_id' => $zonaNorte->id, 'business_type' => 'Tiendita', 'contact_name' => 'José Hernández', 'phone' => '3310003344', 'address' => 'Av. Patria #410', 'price_tier' => 'zone', 'credit_limit' => 5000]
+            ['zone_id' => $zonaNorte->id, 'business_type' => 'Tiendita', 'contact_name' => 'José Hernández', 'phone' => '3310003344', 'address' => 'Av. Patria #410', 'latitude' => 20.7031500, 'longitude' => -103.3598000, 'price_tier' => 'zone', 'credit_limit' => 5000]
         );
         Customer::updateOrCreate(
             ['name' => 'Minisúper El Trebol'],
-            ['zone_id' => $zonaSur->id, 'business_type' => 'Minisúper', 'contact_name' => 'Marta Gómez', 'phone' => '3310005566', 'address' => 'Av. Colón #1250', 'price_tier' => 'wholesale', 'credit_limit' => 15000]
+            ['zone_id' => $zonaSur->id, 'business_type' => 'Minisúper', 'contact_name' => 'Marta Gómez', 'phone' => '3310005566', 'address' => 'Av. Colón #1250', 'latitude' => 20.6378400, 'longitude' => -103.3629000, 'price_tier' => 'wholesale', 'credit_limit' => 15000]
         );
 
         $sampleProducts = [

@@ -66,10 +66,14 @@ class ZoneOrderController extends Controller
                 'id' => $c->id,
                 'name' => $c->name,
                 'business_type' => $c->business_type,
+                'contact_name' => $c->contact_name,
                 'zone_id' => $c->zone_id,
                 'zone_name' => $c->zone?->name,
                 'phone' => $c->phone,
+                'rfc' => $c->rfc,
                 'address' => $c->address,
+                'latitude' => $c->latitude !== null ? (float) $c->latitude : null,
+                'longitude' => $c->longitude !== null ? (float) $c->longitude : null,
                 'price_tier' => $c->price_tier,
                 'credit_limit' => (float) $c->credit_limit,
                 'current_balance' => (float) $c->current_balance,
@@ -77,7 +81,7 @@ class ZoneOrderController extends Controller
 
         $recentOrders = $this->formatOrders(
             ZoneOrder::query()
-                ->with(['customer', 'zone', 'items.product', 'items.presentation', 'payments'])
+                ->with(['customer', 'zone', 'sellerAssignedZone', 'warehouseLocation', 'items.product', 'items.presentation', 'payments'])
                 ->latest('id')
                 ->limit(25)
                 ->get()
@@ -86,6 +90,13 @@ class ZoneOrderController extends Controller
         return Inertia::render('Zona/App', [
             'warehouseName' => $warehouse?->name ?? 'Almacén General',
             'warehouseId' => $warehouseId,
+            'warehouse' => $warehouse ? [
+                'id' => $warehouse->id,
+                'name' => $warehouse->name,
+                'address' => $warehouse->address,
+                'latitude' => $warehouse->latitude !== null ? (float) $warehouse->latitude : 20.66682,
+                'longitude' => $warehouse->longitude !== null ? (float) $warehouse->longitude : -103.3502,
+            ] : null,
             'zones' => Zone::where('is_active', true)->orderBy('name')->get(),
             'customers' => $customers,
             'products' => $products,
@@ -95,8 +106,10 @@ class ZoneOrderController extends Controller
 
     public function fulfillment(): Response
     {
+        $warehouse = Location::where('is_central_warehouse', true)->first() ?? Location::first();
+
         $orders = ZoneOrder::query()
-            ->with(['customer', 'zone', 'vehicle', 'items.product.presentations', 'items.presentation', 'payments'])
+            ->with(['customer', 'zone', 'sellerAssignedZone', 'warehouseLocation', 'vehicle', 'items.product.presentations', 'items.presentation', 'payments'])
             ->whereIn('status', ['confirmed', 'picking', 'ready_for_route', 'in_delivery'])
             ->orderByRaw("CASE status WHEN 'confirmed' THEN 1 WHEN 'picking' THEN 2 WHEN 'ready_for_route' THEN 3 WHEN 'in_delivery' THEN 4 ELSE 5 END")
             ->latest('id')
@@ -105,16 +118,24 @@ class ZoneOrderController extends Controller
         return Inertia::render('Warehouse/Fulfillment', [
             'orders' => $this->formatOrders($orders),
             'vehicles' => Vehicle::where('is_active', true)->orderBy('name')->get(),
+            'warehouse' => $warehouse ? [
+                'id' => $warehouse->id,
+                'name' => $warehouse->name,
+                'address' => $warehouse->address,
+                'latitude' => $warehouse->latitude !== null ? (float) $warehouse->latitude : 20.66682,
+                'longitude' => $warehouse->longitude !== null ? (float) $warehouse->longitude : -103.3502,
+            ] : null,
         ]);
     }
 
     public function orders(Request $request): Response
     {
+        $warehouse = Location::where('is_central_warehouse', true)->first() ?? Location::first();
         $status = (string) $request->string('status');
         $paymentStatus = (string) $request->string('payment_status');
 
         $orders = ZoneOrder::query()
-            ->with(['customer', 'zone', 'vehicle', 'items.product', 'items.presentation', 'payments'])
+            ->with(['customer', 'zone', 'sellerAssignedZone', 'warehouseLocation', 'vehicle', 'items.product', 'items.presentation', 'payments'])
             ->when($status !== '', fn ($q) => $q->where('status', $status))
             ->when($paymentStatus !== '', fn ($q) => $q->where('payment_status', $paymentStatus))
             ->latest('id')
@@ -123,6 +144,13 @@ class ZoneOrderController extends Controller
 
         return Inertia::render('Orders/Index', [
             'orders' => $this->formatOrders($orders),
+            'warehouse' => $warehouse ? [
+                'id' => $warehouse->id,
+                'name' => $warehouse->name,
+                'address' => $warehouse->address,
+                'latitude' => $warehouse->latitude !== null ? (float) $warehouse->latitude : 20.66682,
+                'longitude' => $warehouse->longitude !== null ? (float) $warehouse->longitude : -103.3502,
+            ] : null,
             'filters' => [
                 'status' => $status,
                 'payment_status' => $paymentStatus,
@@ -136,6 +164,9 @@ class ZoneOrderController extends Controller
             'client_uuid' => ['required', 'uuid'],
             'customer_id' => ['required', 'exists:customers,id'],
             'warehouse_location_id' => ['nullable', 'exists:locations,id'],
+            'seller_assigned_zone_id' => ['nullable', 'exists:zones,id'],
+            'is_cross_zone' => ['nullable', 'boolean'],
+            'cross_zone_reason' => ['nullable', 'string', 'max:180'],
             'payment_terms' => ['required', 'in:cash,transfer,credit'],
             'initial_payment' => ['nullable', 'numeric', 'min:0'],
             'payment_method' => ['nullable', 'in:cash,transfer,card'],
@@ -271,9 +302,22 @@ class ZoneOrderController extends Controller
             'client_uuid' => $o->client_uuid,
             'customer_id' => $o->customer_id,
             'customer_name' => $o->customer?->name,
+            'customer_contact' => $o->customer?->contact_name,
             'customer_address' => $o->customer?->address,
             'customer_phone' => $o->customer?->phone,
+            'customer_rfc' => $o->customer?->rfc,
+            'customer_latitude' => $o->customer?->latitude !== null ? (float) $o->customer->latitude : null,
+            'customer_longitude' => $o->customer?->longitude !== null ? (float) $o->customer->longitude : null,
+            'warehouse_name' => $o->warehouseLocation?->name ?? 'Almacén General',
+            'warehouse_address' => $o->warehouseLocation?->address,
+            'warehouse_latitude' => $o->warehouseLocation?->latitude !== null ? (float) $o->warehouseLocation->latitude : 20.66682,
+            'warehouse_longitude' => $o->warehouseLocation?->longitude !== null ? (float) $o->warehouseLocation->longitude : -103.3502,
+            'zone_id' => $o->zone_id,
             'zone_name' => $o->zone?->name ?? 'Sin zona',
+            'seller_assigned_zone_id' => $o->seller_assigned_zone_id,
+            'seller_assigned_zone_name' => $o->sellerAssignedZone?->name,
+            'is_cross_zone' => (bool) $o->is_cross_zone,
+            'cross_zone_reason' => $o->cross_zone_reason,
             'status' => $o->status,
             'payment_terms' => $o->payment_terms,
             'payment_status' => $o->payment_status,

@@ -13,6 +13,9 @@ class ZoneOrder extends Model
         'client_uuid',
         'customer_id',
         'zone_id',
+        'seller_assigned_zone_id',
+        'is_cross_zone',
+        'cross_zone_reason',
         'warehouse_location_id',
         'seller_user_id',
         'picker_user_id',
@@ -46,6 +49,7 @@ class ZoneOrder extends Model
             'balance_due' => 'decimal:2',
             'inventory_reserved' => 'boolean',
             'inventory_deducted' => 'boolean',
+            'is_cross_zone' => 'boolean',
             'ordered_at' => 'datetime',
             'synced_at' => 'datetime',
             'picking_started_at' => 'datetime',
@@ -63,6 +67,11 @@ class ZoneOrder extends Model
     public function zone(): BelongsTo
     {
         return $this->belongsTo(Zone::class);
+    }
+
+    public function sellerAssignedZone(): BelongsTo
+    {
+        return $this->belongsTo(Zone::class, 'seller_assigned_zone_id');
     }
 
     public function warehouseLocation(): BelongsTo

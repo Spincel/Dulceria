@@ -23,6 +23,7 @@
         "dexie": "^4.4.7",
         "html5-qrcode": "^2.3.9",
         "laravel-echo": "^2.6.3",
+        "leaflet": "^1.9.4",
         "lucide-vue-next": "^1.0.0",
         "pinia": "^4.1.0",
         "pusher-js": "^8.6.0",

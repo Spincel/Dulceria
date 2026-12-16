@@ -1,13 +1,17 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
-import { Head, router } from '@inertiajs/vue3';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { Head, Link, router } from '@inertiajs/vue3';
 import {
+    AlertTriangle,
+    BellRing,
     Camera,
     Check,
     CloudOff,
     CloudUpload,
     Download,
+    MapPin,
     Minus,
+    Navigation,
     Plus,
     RefreshCw,
     Search,
@@ -15,12 +19,16 @@ import {
     Smartphone,
     Trash2,
     User,
+    UserPlus,
     Wifi,
     WifiOff,
+    X,
 } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
 import BarcodeScannerModal from '../../Components/BarcodeScannerModal.vue';
+import OrderRouteMapModal from '../../Components/OrderRouteMapModal.vue';
 import { useBarcodeScanner } from '../../composables/useBarcodeScanner';
+import { echo } from '../../echo';
 import {
     loadOfflineSnapshot,
     queueOfflineOrder,
@@ -31,11 +39,14 @@ import {
 const props = defineProps({
     warehouseName: String,
     warehouseId: Number,
+    warehouse: Object,
     zones: Array,
     customers: Array,
     products: Array,
     recentOrders: Array,
 });
+
+const SELLER_ZONE_STORAGE_KEY = 'dulceria_seller_assigned_zone_id';
 
 const isOnline = ref(typeof navigator !== 'undefined' ? navigator.onLine : true);
 const activeTab = ref('order'); // 'order' | 'offline_queue' | 'history'
@@ -48,9 +59,16 @@ const syncBusy = ref(false);
 const syncMessage = ref('');
 const syncWarnings = ref([]);
 
-const selectedZoneId = ref('');
+// Zona asignada temporal del vendedor (se guardará por usuario en la etapa de Roles/Usuarios)
+const assignedSellerZoneId = ref(
+    typeof window !== 'undefined' ? (window.localStorage.getItem(SELLER_ZONE_STORAGE_KEY) || '') : ''
+);
+const selectedZoneFilter = ref('');
 const customerSearch = ref('');
-const selectedCustomerId = ref(customersList.value[0]?.id || '');
+// Importante: nunca preseleccionar un cliente automáticamente; debe elegirlo el vendedor
+const selectedCustomerId = ref('');
+const crossZoneReason = ref('Cubriendo vacaciones / ruta');
+
 const productSearch = ref('');
 const scannerOpen = ref(false);
 const selectedPresentationByProduct = reactive({});
@@ -60,6 +78,91 @@ const paymentTerms = ref('cash');
 const initialPayment = ref(0);
 const paymentMethod = ref('cash');
 const orderNotes = ref('');
+
+// Notificaciones en vivo cuando Almacén surte o despacha pedido + Modal de Ruta
+const liveNotifications = ref([]);
+const activeLiveToast = ref(null);
+const routeModalOpen = ref(false);
+const routeModalOrder = ref(null);
+
+watch(assignedSellerZoneId, (val) => {
+    if (typeof window !== 'undefined') {
+        window.localStorage.setItem(SELLER_ZONE_STORAGE_KEY, String(val || ''));
+    }
+});
+
+const assignedSellerZone = computed(() =>
+    zonesList.value.find((z) => Number(z.id) === Number(assignedSellerZoneId.value)) || null
+);
+
+const selectedCustomer = computed(() =>
+    customersList.value.find((c) => Number(c.id) === Number(selectedCustomerId.value)) || null
+);
+
+const isCrossZoneSelected = computed(() => {
+    if (!selectedCustomer.value || !assignedSellerZoneId.value || !selectedCustomer.value.zone_id) {
+        return false;
+    }
+    return Number(selectedCustomer.value.zone_id) !== Number(assignedSellerZoneId.value);
+});
+
+const isCustomerCrossZone = (customer) => {
+    if (!assignedSellerZoneId.value || !customer.zone_id) return false;
+    return Number(customer.zone_id) !== Number(assignedSellerZoneId.value);
+};
+
+const openRouteForOrder = (order) => {
+    routeModalOrder.value = order;
+    routeModalOpen.value = true;
+};
+
+const openRouteForSelectedCustomer = () => {
+    if (!selectedCustomer.value) return;
+    routeModalOrder.value = {
+        folio: 'Vista Previa Cliente',
+        customer_name: selectedCustomer.value.name,
+        customer_contact: selectedCustomer.value.contact_name,
+        customer_phone: selectedCustomer.value.phone,
+        customer_address: selectedCustomer.value.address,
+        customer_latitude: selectedCustomer.value.latitude,
+        customer_longitude: selectedCustomer.value.longitude,
+        zone_name: selectedCustomer.value.zone_name,
+        is_cross_zone: isCrossZoneSelected.value,
+        cross_zone_reason: isCrossZoneSelected.value ? crossZoneReason.value : null,
+        warehouse_name: props.warehouse?.name || props.warehouseName,
+        warehouse_latitude: props.warehouse?.latitude,
+        warehouse_longitude: props.warehouse?.longitude,
+    };
+    routeModalOpen.value = true;
+};
+
+const playChime = () => {
+    try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(740, ctx.currentTime);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.2);
+    } catch {
+        // Ignorar bloqueo de autoplay
+    }
+};
+
+const actionDescriptions = {
+    picking: 'Almacén inició el surtido de este pedido',
+    ready_for_route: 'Pedido surtido y listo para salir a entrega',
+    in_delivery: 'Pedido salió a ruta con chofer asignado',
+    delivered: 'Pedido entregado al cliente',
+};
+
+let echoChannel = null;
 
 const generateUuid = () => {
     if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -152,26 +255,57 @@ onMounted(async () => {
         });
     }
     await refreshLocalCache();
+
+    try {
+        echoChannel = echo.channel('warehouse.fulfillment');
+        echoChannel.listen('.zone.order.updated', (event) => {
+            const ord = event?.order;
+            if (!ord) return;
+
+            if (['picking', 'ready_for_route', 'in_delivery', 'delivered'].includes(ord.action)) {
+                const entry = {
+                    id: `${ord.id}-${ord.action}-${Date.now()}`,
+                    title: `${ord.folio} — ${ord.customer_name}`,
+                    subtitle: actionDescriptions[ord.action] || 'Estatus actualizado en Almacén',
+                    time: ord.updated_at || new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }),
+                    order: ord,
+                };
+                activeLiveToast.value = entry;
+                liveNotifications.value.unshift(entry);
+                if (liveNotifications.value.length > 6) liveNotifications.value.pop();
+                playChime();
+            }
+
+            router.reload({ only: ['recentOrders'] });
+        });
+    } catch {
+        // Fallback silencioso si WebSocket no está disponible
+    }
 });
 
 onUnmounted(() => {
     window.removeEventListener('online', handleOnline);
     window.removeEventListener('offline', handleOffline);
+    if (echoChannel) {
+        echo.leave('warehouse.fulfillment');
+    }
 });
-
-const selectedCustomer = computed(() =>
-    customersList.value.find((c) => Number(c.id) === Number(selectedCustomerId.value))
-);
 
 const filteredCustomers = computed(() => {
     const q = customerSearch.value.trim().toLowerCase();
     return customersList.value.filter((c) => {
-        if (selectedZoneId.value && Number(c.zone_id) !== Number(selectedZoneId.value)) return false;
+        if (selectedZoneFilter.value === 'mine' && assignedSellerZoneId.value) {
+            if (Number(c.zone_id) !== Number(assignedSellerZoneId.value)) return false;
+        } else if (selectedZoneFilter.value && selectedZoneFilter.value !== 'mine') {
+            if (Number(c.zone_id) !== Number(selectedZoneFilter.value)) return false;
+        }
         if (!q) return true;
         return (
             c.name.toLowerCase().includes(q) ||
+            (c.contact_name || '').toLowerCase().includes(q) ||
             (c.address || '').toLowerCase().includes(q) ||
-            (c.phone || '').includes(q)
+            (c.phone || '').includes(q) ||
+            (c.zone_name || '').toLowerCase().includes(q)
         );
     });
 });
@@ -256,6 +390,9 @@ const submitOrder = async () => {
         customer_id: selectedCustomer.value.id,
         customer_name: selectedCustomer.value.name,
         warehouse_location_id: props.warehouseId,
+        seller_assigned_zone_id: assignedSellerZoneId.value ? Number(assignedSellerZoneId.value) : null,
+        is_cross_zone: isCrossZoneSelected.value,
+        cross_zone_reason: isCrossZoneSelected.value ? crossZoneReason.value : null,
         payment_terms: paymentTerms.value,
         initial_payment: Number(initialPayment.value || 0),
         payment_method: paymentMethod.value,
@@ -277,9 +414,9 @@ const submitOrder = async () => {
         cart.value = [];
         initialPayment.value = 0;
         orderNotes.value = '';
+        selectedCustomerId.value = '';
     };
 
-    // Si hay internet, intentamos enviar directo al servidor; si falla o está offline, se guarda seguro en IndexedDB
     if (navigator.onLine) {
         try {
             syncBusy.value = true;
@@ -330,13 +467,42 @@ const statusLabels = {
 
     <AppLayout>
         <template #header>
-            <div>
-                <h1 class="text-base sm:text-lg font-bold text-slate-900">Vendedor de Zona — Pedidos en Campo</h1>
-                <p class="text-xs text-slate-500">Funciona con y sin internet • Sincroniza al instante con Almacén General</p>
+            <div class="flex flex-wrap items-center justify-between gap-2 w-full">
+                <div>
+                    <h1 class="text-base sm:text-lg font-bold text-slate-900">Vendedor de Zona — Pedidos en Campo</h1>
+                    <p class="text-xs text-slate-500">Funciona con y sin internet • Avisos de surtido y mapa de entrega en tiempo real</p>
+                </div>
             </div>
         </template>
 
-        <!-- Barra de estado Offline / Sync -->
+        <!-- Aviso en tiempo real cuando Almacén surte o despacha un pedido -->
+        <div
+            v-if="activeLiveToast"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-3 text-white shadow-md"
+        >
+            <div class="flex items-center gap-2.5 text-xs sm:text-sm">
+                <BellRing class="h-5 w-5 animate-bounce shrink-0" />
+                <div>
+                    <p class="font-bold">{{ activeLiveToast.subtitle }} ({{ activeLiveToast.time }})</p>
+                    <p class="text-white/90 text-xs">{{ activeLiveToast.title }}</p>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-2">
+                <button
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-50"
+                    @click="openRouteForOrder(activeLiveToast.order)"
+                >
+                    <Navigation class="h-3.5 w-3.5" /> Ver Ubicación / Ruta
+                </button>
+                <button type="button" class="p-1 text-white/80 hover:text-white" @click="activeLiveToast = null">
+                    <X class="h-4 w-4" />
+                </button>
+            </div>
+        </div>
+
+        <!-- Barra de estado Offline / Sync / Mi Zona Asignada -->
         <section
             class="rounded-2xl p-4 text-white shadow-sm space-y-3"
             :class="isOnline ? 'bg-gradient-to-r from-violet-700 to-indigo-700' : 'bg-gradient-to-r from-amber-600 to-orange-600'"
@@ -357,7 +523,18 @@ const statusLabels = {
                     </div>
                 </div>
 
-                <div class="flex flex-wrap gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <div class="flex items-center gap-1.5 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs">
+                        <span class="text-white/85 font-medium">Mi zona asignada:</span>
+                        <select
+                            v-model="assignedSellerZoneId"
+                            class="rounded-lg bg-slate-900/70 px-2 py-1 text-xs font-bold text-white border border-white/20"
+                        >
+                            <option value="">Todas (sin restricción)</option>
+                            <option v-for="z in zonesList" :key="z.id" :value="z.id">{{ z.name }}</option>
+                        </select>
+                    </div>
+
                     <button
                         type="button"
                         :disabled="syncBusy || !isOnline"
@@ -365,7 +542,7 @@ const statusLabels = {
                         @click="downloadCatalogForOffline"
                     >
                         <Download class="h-3.5 w-3.5" />
-                        Actualizar Catálogo Offline
+                        Actualizar Offline
                     </button>
 
                     <button
@@ -403,7 +580,7 @@ const statusLabels = {
                     :class="activeTab === 'history' ? 'bg-white text-slate-900' : 'bg-white/15 text-white'"
                     @click="activeTab = 'history'"
                 >
-                    Pedidos Recientes ({{ props.recentOrders.length }})
+                    Pedidos y Rutas ({{ props.recentOrders.length }})
                 </button>
             </div>
         </section>
@@ -424,31 +601,101 @@ const statusLabels = {
                             <User class="h-4 w-4 text-violet-600" />
                             1. Seleccionar Cliente / Tiendita
                         </h2>
-                        <select v-model="selectedZoneId" class="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs bg-white">
-                            <option value="">Todas las zonas</option>
-                            <option v-for="z in zonesList" :key="z.id" :value="z.id">{{ z.name }}</option>
-                        </select>
+
+                        <div class="flex flex-wrap items-center gap-2">
+                            <select v-model="selectedZoneFilter" class="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs bg-white">
+                                <option value="">Todas las zonas</option>
+                                <option v-if="assignedSellerZone" value="mine">Solo mi zona ({{ assignedSellerZone.name }})</option>
+                                <option v-for="z in zonesList" :key="z.id" :value="z.id">{{ z.name }}</option>
+                            </select>
+
+                            <Link
+                                href="/customers"
+                                class="inline-flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                            >
+                                <UserPlus class="h-3.5 w-3.5" /> Nuevo Cliente
+                            </Link>
+                        </div>
                     </div>
 
                     <div class="grid gap-2 sm:grid-cols-2">
                         <input
                             v-model="customerSearch"
                             type="text"
-                            placeholder="Filtrar cliente por nombre o calle..."
+                            placeholder="Buscar cliente, responsable o calle..."
                             class="rounded-xl border border-slate-300 px-3 py-2 text-xs"
                         />
-                        <select v-model="selectedCustomerId" class="rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold bg-white">
+                        <select
+                            v-model="selectedCustomerId"
+                            class="rounded-xl border px-3 py-2 text-xs font-semibold bg-white"
+                            :class="selectedCustomerId ? 'border-slate-300 text-slate-900' : 'border-amber-400 text-slate-500'"
+                        >
+                            <option value="">-- Selecciona un cliente o tiendita --</option>
                             <option v-for="c in filteredCustomers" :key="c.id" :value="c.id">
-                                {{ c.name }} ({{ c.zone_name || 'Sin zona' }})
+                                {{ c.name }} ({{ c.zone_name || 'Sin zona' }}){{ isCustomerCrossZone(c) ? ' — ⚠ Otra zona' : '' }}
                             </option>
                         </select>
                     </div>
 
-                    <div v-if="selectedCustomer" class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                        <span>{{ selectedCustomer.address || 'Sin dirección' }} • Tel: {{ selectedCustomer.phone || 'N/A' }}</span>
-                        <span>
-                            Saldo: <strong class="text-slate-900">{{ money(selectedCustomer.current_balance) }}</strong> / Límite {{ money(selectedCustomer.credit_limit) }}
-                        </span>
+                    <!-- Aviso si aún no se elige cliente -->
+                    <div
+                        v-if="!selectedCustomer"
+                        class="rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-900"
+                    >
+                        Aún no has seleccionado ningún establecimiento. Elige un cliente de la lista (puedes ver todas las zonas).
+                    </div>
+
+                    <!-- Info del cliente seleccionado -->
+                    <div v-else class="space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600">
+                            <div class="space-y-0.5">
+                                <p class="font-bold text-slate-900 text-xs">
+                                    {{ selectedCustomer.name }}
+                                    <span class="font-normal text-slate-500">• {{ selectedCustomer.zone_name || 'Sin zona' }}</span>
+                                </p>
+                                <p>
+                                    {{ selectedCustomer.address || 'Sin dirección' }}
+                                    <span v-if="selectedCustomer.contact_name"> • Resp.: {{ selectedCustomer.contact_name }}</span>
+                                    <span v-if="selectedCustomer.phone"> • Tel: {{ selectedCustomer.phone }}</span>
+                                </p>
+                            </div>
+
+                            <div class="flex items-center gap-2">
+                                <span class="text-right">
+                                    Saldo: <strong class="text-slate-900">{{ money(selectedCustomer.current_balance) }}</strong> / Límite {{ money(selectedCustomer.credit_limit) }}
+                                </span>
+                                <button
+                                    type="button"
+                                    class="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-violet-700 hover:bg-violet-50"
+                                    @click="openRouteForSelectedCustomer"
+                                >
+                                    <MapPin class="h-3.5 w-3.5" /> Ver Mapa
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Aviso claro cuando el cliente pertenece a otra zona -->
+                        <div
+                            v-if="isCrossZoneSelected"
+                            class="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-2"
+                        >
+                            <div class="flex items-start gap-2 font-bold">
+                                <AlertTriangle class="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                                <span>
+                                    Cliente de otra zona ({{ selectedCustomer.zone_name }}). Tu zona asignada es {{ assignedSellerZone?.name }}.
+                                    Quedará marcado en Almacén que estás cubriendo esta visita.
+                                </span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <label class="text-[11px] font-semibold text-amber-800">Motivo:</label>
+                                <input
+                                    v-model="crossZoneReason"
+                                    type="text"
+                                    placeholder="Ej. Cubriendo vacaciones / apoyo de ruta"
+                                    class="flex-1 min-w-44 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs"
+                                />
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -591,7 +838,13 @@ const statusLabels = {
                         class="w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-bold text-white hover:bg-violet-700 disabled:opacity-50 shadow-sm"
                         @click="submitOrder"
                     >
-                        {{ isOnline ? 'Confirmar y Enviar a Almacén' : 'Guardar Pedido Offline (Sin señal)' }}
+                        {{
+                            !selectedCustomer
+                                ? 'Primero selecciona un cliente'
+                                : isOnline
+                                    ? 'Confirmar y Enviar a Almacén'
+                                    : 'Guardar Pedido Offline (Sin señal)'
+                        }}
                     </button>
                 </div>
             </section>
@@ -621,7 +874,10 @@ const statusLabels = {
             <div v-if="pendingOrders.length" class="space-y-3">
                 <div v-for="po in pendingOrders" :key="po.local_id" class="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-1 text-xs">
                     <div class="flex justify-between font-bold text-slate-900">
-                        <span>{{ po.customer_name }}</span>
+                        <span>
+                            {{ po.customer_name }}
+                            <span v-if="po.is_cross_zone" class="ml-1 rounded-full bg-amber-200 px-2 py-0.5 text-[10px] text-amber-900">Otra Zona</span>
+                        </span>
                         <span>{{ money(po.total_amount) }}</span>
                     </div>
                     <p class="text-slate-600">
@@ -632,24 +888,61 @@ const statusLabels = {
             <p v-else class="text-xs text-slate-500">Todos los pedidos de este celular ya están sincronizados con el servidor.</p>
         </section>
 
-        <!-- TAB 3: PEDIDOS RECIENTES -->
-        <section v-if="activeTab === 'history'" class="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-            <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Smartphone class="h-4 w-4 text-violet-600" />
-                Estatus en Vivo de Pedidos de Zona
-            </h2>
-            <div class="space-y-2.5">
-                <div v-for="o in props.recentOrders" :key="o.id" class="rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                        <span class="font-mono font-bold text-slate-900 mr-2">{{ o.folio }}</span>
-                        <span class="rounded-full px-2 py-0.5 font-semibold" :class="statusLabels[o.status]?.cls">
-                            {{ statusLabels[o.status]?.label || o.status }}
-                        </span>
-                        <p class="mt-1 font-semibold text-slate-800">{{ o.customer_name }} ({{ o.zone_name }})</p>
+        <!-- TAB 3: PEDIDOS RECIENTES Y AVISOS EN VIVO -->
+        <section v-if="activeTab === 'history'" class="space-y-4">
+            <div v-if="liveNotifications.length" class="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2">
+                <p class="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                    <BellRing class="h-4 w-4 text-emerald-600" />
+                    Avisos Recientes de Almacén (Tiempo Real)
+                </p>
+                <div class="space-y-1.5">
+                    <div v-for="n in liveNotifications" :key="n.id" class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs border border-emerald-100">
+                        <span><strong>{{ n.time }}</strong> — {{ n.subtitle }} ({{ n.title }})</span>
+                        <button
+                            type="button"
+                            class="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                            @click="openRouteForOrder(n.order)"
+                        >
+                            <Navigation class="h-3 w-3" /> Ver Ruta
+                        </button>
                     </div>
-                    <div class="text-right">
-                        <p class="text-sm font-bold text-slate-900">{{ money(o.total_amount) }}</p>
-                        <p class="text-slate-500">Saldo: {{ money(o.balance_due) }}</p>
+                </div>
+            </div>
+
+            <div class="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+                <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Smartphone class="h-4 w-4 text-violet-600" />
+                    Estatus en Vivo de Pedidos de Zona
+                </h2>
+                <div class="space-y-2.5">
+                    <div v-for="o in props.recentOrders" :key="o.id" class="rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div class="space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="font-mono font-bold text-slate-900">{{ o.folio }}</span>
+                                <span class="rounded-full px-2 py-0.5 font-semibold" :class="statusLabels[o.status]?.cls">
+                                    {{ statusLabels[o.status]?.label || o.status }}
+                                </span>
+                                <span v-if="o.is_cross_zone" class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                    Otra Zona
+                                </span>
+                            </div>
+                            <p class="font-semibold text-slate-800">{{ o.customer_name }} ({{ o.zone_name }})</p>
+                            <p class="text-slate-500">{{ o.customer_address || 'Sin dirección' }}</p>
+                        </div>
+
+                        <div class="flex items-center gap-3">
+                            <div class="text-right">
+                                <p class="text-sm font-bold text-slate-900">{{ money(o.total_amount) }}</p>
+                                <p class="text-slate-500">Saldo: {{ money(o.balance_due) }}</p>
+                            </div>
+                            <button
+                                type="button"
+                                class="inline-flex items-center gap-1 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                                @click="openRouteForOrder(o)"
+                            >
+                                <Navigation class="h-3.5 w-3.5" /> Mapa / Ruta
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -660,6 +953,13 @@ const statusLabels = {
             title="Escanear código de producto"
             @close="scannerOpen = false"
             @detected="handleScan"
+        />
+
+        <OrderRouteMapModal
+            :open="routeModalOpen"
+            :order="routeModalOrder"
+            :warehouse="props.warehouse"
+            @close="routeModalOpen = false"
         />
     </AppLayout>
 </template>

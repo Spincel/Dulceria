@@ -1,17 +1,35 @@
 <script setup>
 import { ref } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
-import { MapPin, Plus, Search, Users } from 'lucide-vue-next';
+import {
+    Building2,
+    CheckCircle2,
+    ChevronDown,
+    Edit3,
+    ExternalLink,
+    Lock,
+    MapPin,
+    Phone,
+    Plus,
+    Search,
+    User,
+    Users,
+    X,
+} from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
+import LocationPickerMap from '../../Components/LocationPickerMap.vue';
 
 const props = defineProps({
     customers: Array,
     zones: Array,
+    warehouse: Object,
     filters: Object,
 });
 
 const search = ref(props.filters.search || '');
 const zoneId = ref(props.filters.zone_id || '');
+const editingCustomerId = ref(null);
+const showCreditAdmin = ref(false);
 
 const applyFilters = () => {
     router.get('/customers', {
@@ -27,15 +45,49 @@ const zoneForm = useForm({
 });
 
 const customerForm = useForm({
-    zone_id: props.zones[0]?.id || '',
+    zone_id: '',
     name: '',
     business_type: 'Dulcería menor',
     contact_name: '',
     phone: '',
+    rfc: '',
     address: '',
+    latitude: null,
+    longitude: null,
     price_tier: 'zone',
     credit_limit: 0,
+    notes: '',
 });
+
+const resetCustomerForm = () => {
+    editingCustomerId.value = null;
+    showCreditAdmin.value = false;
+    customerForm.reset();
+    customerForm.zone_id = '';
+    customerForm.business_type = 'Dulcería menor';
+    customerForm.price_tier = 'zone';
+    customerForm.credit_limit = 0;
+    customerForm.latitude = null;
+    customerForm.longitude = null;
+};
+
+const startEditCustomer = (c) => {
+    editingCustomerId.value = c.id;
+    customerForm.zone_id = c.zone_id || '';
+    customerForm.name = c.name || '';
+    customerForm.business_type = c.business_type || 'Dulcería menor';
+    customerForm.contact_name = c.contact_name || '';
+    customerForm.phone = c.phone || '';
+    customerForm.rfc = c.rfc || '';
+    customerForm.address = c.address || '';
+    customerForm.latitude = c.latitude !== null && c.latitude !== undefined ? Number(c.latitude) : null;
+    customerForm.longitude = c.longitude !== null && c.longitude !== undefined ? Number(c.longitude) : null;
+    customerForm.price_tier = c.price_tier || 'zone';
+    customerForm.credit_limit = Number(c.credit_limit || 0);
+    customerForm.notes = c.notes || '';
+    showCreditAdmin.value = Number(c.credit_limit || 0) > 0;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+};
 
 const submitZone = () => {
     zoneForm.post('/zones', {
@@ -44,9 +96,17 @@ const submitZone = () => {
 };
 
 const submitCustomer = () => {
-    customerForm.post('/customers', {
-        onSuccess: () => customerForm.reset('name', 'contact_name', 'phone', 'address'),
-    });
+    if (editingCustomerId.value) {
+        customerForm.put(`/customers/${editingCustomerId.value}`, {
+            preserveScroll: true,
+            onSuccess: () => resetCustomerForm(),
+        });
+    } else {
+        customerForm.post('/customers', {
+            preserveScroll: true,
+            onSuccess: () => resetCustomerForm(),
+        });
+    }
 };
 
 const money = (v) =>
@@ -60,49 +120,166 @@ const tierLabels = {
 </script>
 
 <template>
-    <Head title="Clientes y Zonas" />
+    <Head title="Clientes, Zonas y Mapa" />
 
     <AppLayout>
         <template #header>
             <div>
-                <h1 class="text-lg font-bold text-slate-900">Cartera de Clientes y Rutas de Zona</h1>
-                <p class="text-xs text-slate-500">Dulcerías menores, tienditas, niveles de precio y control de saldo/crédito</p>
+                <h1 class="text-lg font-bold text-slate-900">Cartera de Clientes, Zonas y Ubicación en Mapa</h1>
+                <p class="text-xs text-slate-500">Registro de establecimientos con ubicación exacta, responsable, teléfono, RFC opcional y clasificación por zona</p>
             </div>
         </template>
 
         <div class="grid gap-6 lg:grid-cols-12 items-start">
-            <!-- Columna izquierda: Crear Zona y Cliente -->
-            <div class="lg:col-span-4 space-y-5">
+            <!-- Columna izquierda: Registro/Edición de Cliente con Mapa y Zonas -->
+            <div class="lg:col-span-5 space-y-5">
                 <section class="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-                    <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
-                        <Plus class="h-4 w-4 text-violet-600" />
-                        Nuevo Cliente
-                    </h2>
-                    <form class="space-y-2.5" @submit.prevent="submitCustomer">
-                        <input v-model="customerForm.name" type="text" required placeholder="Nombre del negocio / tienda *" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-                        <div class="grid grid-cols-2 gap-2">
-                            <select v-model="customerForm.zone_id" class="rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white">
-                                <option value="">Sin zona</option>
-                                <option v-for="z in props.zones" :key="z.id" :value="z.id">{{ z.name }}</option>
-                            </select>
-                            <select v-model="customerForm.price_tier" class="rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white">
-                                <option value="zone">Precio Zona</option>
-                                <option value="wholesale">Mayoreo</option>
-                                <option value="public">Público</option>
-                            </select>
-                        </div>
-                        <div class="grid grid-cols-2 gap-2">
-                            <input v-model="customerForm.business_type" type="text" placeholder="Giro (Tiendita)" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-                            <input v-model="customerForm.phone" type="text" placeholder="Teléfono" class="rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-                        </div>
-                        <input v-model="customerForm.contact_name" type="text" placeholder="Persona de contacto" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-                        <input v-model="customerForm.address" type="text" placeholder="Dirección / Referencia" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                    <div class="flex items-center justify-between gap-2">
+                        <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+                            <Building2 class="h-4 w-4 text-violet-600" />
+                            {{ editingCustomerId ? 'Editar Establecimiento y Pin' : 'Registrar Nuevo Cliente / Establecimiento' }}
+                        </h2>
+                        <button
+                            v-if="editingCustomerId"
+                            type="button"
+                            class="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                            @click="resetCustomerForm"
+                        >
+                            <X class="h-3 w-3" /> Cancelar edición
+                        </button>
+                    </div>
+
+                    <form class="space-y-3" @submit.prevent="submitCustomer">
                         <div>
-                            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Límite de crédito ($)</label>
-                            <input v-model.number="customerForm.credit_limit" type="number" min="0" step="100" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold" />
+                            <label class="block text-[11px] font-semibold text-slate-700 mb-1">Nombre del establecimiento / tienda *</label>
+                            <input
+                                v-model="customerForm.name"
+                                type="text"
+                                required
+                                placeholder="Ej. Dulcería La Piñata Feliz"
+                                class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                            />
                         </div>
-                        <button type="submit" :disabled="customerForm.processing" class="w-full rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-violet-700">
-                            Guardar Cliente
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Nombre del responsable *</label>
+                                <input
+                                    v-model="customerForm.contact_name"
+                                    type="text"
+                                    required
+                                    placeholder="Dueño o encargado"
+                                    class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                                />
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Teléfono / WhatsApp</label>
+                                <input
+                                    v-model="customerForm.phone"
+                                    type="text"
+                                    placeholder="10 dígitos"
+                                    class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                                />
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Zona / Ruta</label>
+                                <select v-model="customerForm.zone_id" class="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs bg-white">
+                                    <option value="">Sin zona asignada</option>
+                                    <option v-for="z in props.zones" :key="z.id" :value="z.id">{{ z.name }}</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-semibold text-slate-700 mb-1">Giro</label>
+                                <input
+                                    v-model="customerForm.business_type"
+                                    type="text"
+                                    placeholder="Tiendita / Dulcería"
+                                    class="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs"
+                                />
+                            </div>
+                            <div class="col-span-2 sm:col-span-1">
+                                <label class="block text-[11px] font-semibold text-slate-700 mb-1">RFC (opcional)</label>
+                                <input
+                                    v-model="customerForm.rfc"
+                                    type="text"
+                                    maxlength="20"
+                                    placeholder="Solo si factura"
+                                    class="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-xs uppercase font-mono"
+                                />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-[11px] font-semibold text-slate-700 mb-1">Dirección completa y referencias</label>
+                            <input
+                                v-model="customerForm.address"
+                                type="text"
+                                placeholder="Calle, número, colonia, ciudad (luego presiona Ubicar Dirección)"
+                                class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                            />
+                        </div>
+
+                        <!-- Mapa interactivo de ubicación -->
+                        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                            <LocationPickerMap
+                                v-model:latitude="customerForm.latitude"
+                                v-model:longitude="customerForm.longitude"
+                                :address="customerForm.address"
+                                :warehouse="props.warehouse"
+                                height="240px"
+                            />
+                        </div>
+
+                        <!-- Bloque administrativo de crédito (para gerencia / etapa usuarios) -->
+                        <div class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 space-y-2">
+                            <button
+                                type="button"
+                                class="w-full flex items-center justify-between text-[11px] font-semibold text-slate-700"
+                                @click="showCreditAdmin = !showCreditAdmin"
+                            >
+                                <span class="flex items-center gap-1.5">
+                                    <Lock class="h-3.5 w-3.5 text-amber-600" />
+                                    Tarifa y Límite de Crédito (Administración / Gerencia)
+                                </span>
+                                <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="showCreditAdmin ? 'rotate-180' : ''" />
+                            </button>
+
+                            <div v-if="showCreditAdmin" class="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200">
+                                <div>
+                                    <label class="block text-[10px] font-semibold text-slate-600 mb-1">Nivel de precio</label>
+                                    <select v-model="customerForm.price_tier" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white">
+                                        <option value="zone">Precio Zona</option>
+                                        <option value="wholesale">Mayoreo</option>
+                                        <option value="public">Público</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-[10px] font-semibold text-slate-600 mb-1">Límite de crédito ($)</label>
+                                    <input
+                                        v-model.number="customerForm.credit_limit"
+                                        type="number"
+                                        min="0"
+                                        step="100"
+                                        class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold bg-white"
+                                    />
+                                </div>
+                                <p class="col-span-2 text-[10px] text-slate-500">
+                                    En la etapa de usuarios y permisos, solo gerencia podrá autorizar o modificar el límite de crédito.
+                                </p>
+                            </div>
+                        </div>
+
+                        <button
+                            type="submit"
+                            :disabled="customerForm.processing"
+                            class="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-60"
+                        >
+                            <Plus v-if="!editingCustomerId" class="h-4 w-4" />
+                            <CheckCircle2 v-else class="h-4 w-4" />
+                            {{ editingCustomerId ? 'Guardar Cambios y Ubicación' : 'Registrar Cliente en Cartera' }}
                         </button>
                     </form>
                 </section>
@@ -110,8 +287,11 @@ const tierLabels = {
                 <section class="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
                     <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
                         <MapPin class="h-4 w-4 text-sky-600" />
-                        Zonas / Rutas ({{ props.zones.length }})
+                        Clasificación por Zonas / Rutas ({{ props.zones.length }})
                     </h2>
+                    <p class="text-[11px] text-slate-500">
+                        Úsalas como referencia (Norte, Sur, Zona 1, Zona 2...). Todos los vendedores podrán consultar clientes de cualquier zona con aviso si está fuera de su ruta.
+                    </p>
                     <div class="space-y-1.5 text-xs">
                         <div v-for="z in props.zones" :key="z.id" class="flex justify-between rounded-lg bg-slate-50 px-3 py-2">
                             <span class="font-semibold text-slate-800">{{ z.name }} ({{ z.code }})</span>
@@ -120,18 +300,18 @@ const tierLabels = {
                     </div>
                     <form class="border-t border-slate-100 pt-3 space-y-2" @submit.prevent="submitZone">
                         <div class="grid grid-cols-3 gap-2">
-                            <input v-model="zoneForm.code" type="text" required placeholder="ZN-OESTE" class="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs font-mono" />
-                            <input v-model="zoneForm.name" type="text" required placeholder="Zona Oeste" class="col-span-2 rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs" />
+                            <input v-model="zoneForm.code" type="text" required placeholder="ZN-1" class="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs font-mono uppercase" />
+                            <input v-model="zoneForm.name" type="text" required placeholder="Zona 1 / Poniente" class="col-span-2 rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs" />
                         </div>
-                        <button type="submit" :disabled="zoneForm.processing" class="w-full rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white">
-                            Agregar Zona
+                        <button type="submit" :disabled="zoneForm.processing" class="w-full rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800">
+                            Agregar Zona / Clasificación
                         </button>
                     </form>
                 </section>
             </div>
 
             <!-- Columna derecha: Lista de clientes -->
-            <section class="lg:col-span-8 rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+            <section class="lg:col-span-7 rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
                         <Users class="h-4 w-4 text-violet-600" />
@@ -141,7 +321,7 @@ const tierLabels = {
                     <form class="flex flex-wrap gap-2" @submit.prevent="applyFilters">
                         <div class="relative">
                             <Search class="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                            <input v-model="search" type="text" placeholder="Buscar cliente..." class="rounded-xl border border-slate-300 pl-8 pr-3 py-1.5 text-xs" />
+                            <input v-model="search" type="text" placeholder="Nombre, responsable, RFC..." class="rounded-xl border border-slate-300 pl-8 pr-3 py-1.5 text-xs" />
                         </div>
                         <select v-model="zoneId" class="rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs bg-white" @change="applyFilters">
                             <option value="">Todas las zonas</option>
@@ -152,20 +332,71 @@ const tierLabels = {
                 </div>
 
                 <div class="grid gap-3 sm:grid-cols-2">
-                    <div v-for="c in props.customers" :key="c.id" class="rounded-xl border border-slate-200 p-4 space-y-2 text-xs">
-                        <div class="flex items-start justify-between gap-2">
-                            <div>
-                                <p class="font-bold text-slate-900 text-sm">{{ c.name }}</p>
-                                <p class="text-slate-500">{{ c.business_type || 'Cliente' }} • {{ c.zone_name }}</p>
+                    <div v-for="c in props.customers" :key="c.id" class="rounded-xl border border-slate-200 p-4 space-y-2.5 text-xs flex flex-col justify-between">
+                        <div class="space-y-2">
+                            <div class="flex items-start justify-between gap-2">
+                                <div>
+                                    <p class="font-bold text-slate-900 text-sm">{{ c.name }}</p>
+                                    <p class="text-slate-500">{{ c.business_type || 'Cliente' }} • {{ c.zone_name }}</p>
+                                </div>
+                                <span class="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700 shrink-0">
+                                    {{ tierLabels[c.price_tier] }}
+                                </span>
                             </div>
-                            <span class="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700">
-                                {{ tierLabels[c.price_tier] }}
-                            </span>
+
+                            <div class="space-y-1 text-slate-600">
+                                <p class="flex items-center gap-1.5">
+                                    <User class="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                    <span>Resp.: <strong class="text-slate-800">{{ c.contact_name || 'Sin responsable' }}</strong></span>
+                                </p>
+                                <p class="flex items-center gap-1.5">
+                                    <Phone class="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                    <span>{{ c.phone || 'Sin teléfono' }}</span>
+                                    <span v-if="c.rfc" class="ml-1 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                                        RFC: {{ c.rfc }}
+                                    </span>
+                                </p>
+                                <p class="flex items-start gap-1.5">
+                                    <MapPin class="h-3.5 w-3.5 shrink-0 mt-0.5" :class="c.latitude ? 'text-emerald-600' : 'text-amber-500'" />
+                                    <span>{{ c.address || 'Sin dirección' }}</span>
+                                </p>
+                            </div>
                         </div>
-                        <p class="text-slate-600">{{ c.address || 'Sin dirección' }} • {{ c.phone || 'Sin tel.' }}</p>
-                        <div class="flex justify-between pt-2 border-t border-slate-100">
-                            <span>Saldo: <strong :class="c.current_balance > 0 ? 'text-rose-600' : 'text-emerald-700'">{{ money(c.current_balance) }}</strong></span>
-                            <span class="text-slate-500">Crédito: {{ money(c.credit_limit) }}</span>
+
+                        <div class="space-y-2 pt-2 border-t border-slate-100">
+                            <div class="flex justify-between">
+                                <span>Saldo: <strong :class="c.current_balance > 0 ? 'text-rose-600' : 'text-emerald-700'">{{ money(c.current_balance) }}</strong></span>
+                                <span class="text-slate-500">Crédito: {{ money(c.credit_limit) }}</span>
+                            </div>
+
+                            <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                <span
+                                    class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                                    :class="c.latitude && c.longitude ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'"
+                                >
+                                    <MapPin class="h-3 w-3" />
+                                    {{ c.latitude && c.longitude ? 'Pin en mapa fijado' : 'Falta fijar pin' }}
+                                </span>
+
+                                <div class="flex items-center gap-1.5">
+                                    <a
+                                        v-if="c.latitude && c.longitude"
+                                        :href="`https://www.google.com/maps/search/?api=1&query=${c.latitude},${c.longitude}`"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                    >
+                                        <ExternalLink class="h-3 w-3" /> Mapa
+                                    </a>
+                                    <button
+                                        type="button"
+                                        class="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                                        @click="startEditCustomer(c)"
+                                    >
+                                        <Edit3 class="h-3 w-3" /> Editar
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>

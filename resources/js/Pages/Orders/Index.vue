@@ -1,16 +1,52 @@
 <script setup>
-import { nextTick, ref } from 'vue';
+import { nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
-import { CheckCircle2, CreditCard, PenTool, Receipt, Truck, X, XCircle } from 'lucide-vue-next';
+import { AlertTriangle, CheckCircle2, CreditCard, MapPin, Navigation, PenTool, Receipt, Truck, X, XCircle } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
+import OrderRouteMapModal from '../../Components/OrderRouteMapModal.vue';
+import { echo } from '../../echo';
 
 const props = defineProps({
     orders: Array,
+    warehouse: Object,
     filters: Object,
 });
 
 const statusFilter = ref(props.filters.status || '');
 const paymentFilter = ref(props.filters.payment_status || '');
+const routeModalOpen = ref(false);
+const routeModalOrder = ref(null);
+const routeModalMultiOrders = ref([]);
+
+const openOrderRoute = (order) => {
+    routeModalOrder.value = order;
+    routeModalMultiOrders.value = [];
+    routeModalOpen.value = true;
+};
+
+const openAllRoutesMap = () => {
+    routeModalOrder.value = null;
+    routeModalMultiOrders.value = props.orders || [];
+    routeModalOpen.value = true;
+};
+
+let echoChannel = null;
+onMounted(() => {
+    try {
+        echoChannel = echo.channel('warehouse.fulfillment');
+        echoChannel.listen('.zone.order.updated', () => {
+            router.reload({ only: ['orders'] });
+        });
+    } catch {
+        // Fallback silencioso si WebSocket no está disponible
+    }
+});
+
+onUnmounted(() => {
+    if (echoChannel) {
+        echo.leave('warehouse.fulfillment');
+    }
+});
 
 const applyFilters = () => {
     router.get('/orders', {
@@ -154,23 +190,33 @@ const money = (v) =>
         </template>
 
         <!-- Filtros -->
-        <section class="flex flex-wrap gap-2 bg-white p-4 rounded-2xl border border-slate-200">
-            <select v-model="statusFilter" class="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white" @change="applyFilters">
-                <option value="">Todos los estatus de pedido</option>
-                <option value="confirmed">Confirmado</option>
-                <option value="picking">En Surtido</option>
-                <option value="ready_for_route">Listo para Ruta</option>
-                <option value="in_delivery">En Entrega</option>
-                <option value="delivered">Entregado</option>
-                <option value="cancelled">Cancelado</option>
-            </select>
+        <section class="flex flex-wrap items-center justify-between gap-2 bg-white p-4 rounded-2xl border border-slate-200">
+            <div class="flex flex-wrap gap-2">
+                <select v-model="statusFilter" class="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white" @change="applyFilters">
+                    <option value="">Todos los estatus de pedido</option>
+                    <option value="confirmed">Confirmado</option>
+                    <option value="picking">En Surtido</option>
+                    <option value="ready_for_route">Listo para Ruta</option>
+                    <option value="in_delivery">En Entrega</option>
+                    <option value="delivered">Entregado</option>
+                    <option value="cancelled">Cancelado</option>
+                </select>
 
-            <select v-model="paymentFilter" class="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white" @change="applyFilters">
-                <option value="">Todos los estatus de pago</option>
-                <option value="pending">Pendiente</option>
-                <option value="partial">Abono Parcial</option>
-                <option value="paid">Pagado</option>
-            </select>
+                <select v-model="paymentFilter" class="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white" @change="applyFilters">
+                    <option value="">Todos los estatus de pago</option>
+                    <option value="pending">Pendiente</option>
+                    <option value="partial">Abono Parcial</option>
+                    <option value="paid">Pagado</option>
+                </select>
+            </div>
+
+            <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                @click="openAllRoutesMap"
+            >
+                <Navigation class="h-3.5 w-3.5" /> Mapa General de Entregas
+            </button>
         </section>
 
         <!-- Tarjetas de pedidos -->
@@ -186,8 +232,18 @@ const money = (v) =>
                             <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold" :class="payStatusMap[o.payment_status]?.cls">
                                 {{ payStatusMap[o.payment_status]?.label || o.payment_status }}
                             </span>
+                            <span
+                                v-if="o.is_cross_zone"
+                                class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800"
+                            >
+                                <AlertTriangle class="h-3 w-3" /> Otra Zona
+                            </span>
                         </div>
                         <p class="font-bold text-slate-900">{{ o.customer_name }} <span class="text-xs font-normal text-slate-500">({{ o.zone_name }})</span></p>
+                        <p class="text-xs text-slate-600 flex items-center gap-1">
+                            <MapPin class="h-3.5 w-3.5 text-violet-600 shrink-0" />
+                            <span>{{ o.customer_address || 'Sin dirección' }}</span>
+                        </p>
                         <p class="text-xs text-slate-500">
                             Pedido: {{ o.ordered_at }}
                             <span v-if="o.vehicle_snapshot"> • <Truck class="inline h-3.5 w-3.5 text-violet-600" /> {{ o.vehicle_snapshot }} ({{ o.driver_name }})</span>
@@ -220,7 +276,16 @@ const money = (v) =>
                 </div>
 
                 <!-- Acciones -->
-                <div class="flex flex-wrap justify-end gap-2 pt-1">
+                <div class="flex flex-wrap justify-between items-center gap-2 pt-1">
+                    <button
+                        type="button"
+                        class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                        @click="openOrderRoute(o)"
+                    >
+                        <Navigation class="h-3.5 w-3.5" /> Ver Ubicación y Ruta
+                    </button>
+
+                    <div class="flex flex-wrap justify-end gap-2">
                     <button
                         v-if="o.balance_due > 0 && o.status !== 'cancelled'"
                         type="button"
@@ -247,6 +312,7 @@ const money = (v) =>
                     >
                         <XCircle class="h-3.5 w-3.5" /> Cancelar
                     </button>
+                    </div>
                 </div>
             </article>
 
@@ -354,5 +420,13 @@ const money = (v) =>
                 </form>
             </div>
         </div>
+
+        <OrderRouteMapModal
+            :open="routeModalOpen"
+            :order="routeModalOrder"
+            :orders="routeModalMultiOrders"
+            :warehouse="props.warehouse"
+            @close="routeModalOpen = false"
+        />
     </AppLayout>
 </template>

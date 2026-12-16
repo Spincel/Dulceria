@@ -13,7 +13,7 @@ use Illuminate\Notifications\Notifiable;
 use Laravel\Sanctum\HasApiTokens;
 use Spatie\Permission\Traits\HasRoles;
 
-#[Fillable(['name', 'email', 'password', 'location_id'])]
+#[Fillable(['name', 'email', 'password', 'location_id', 'assigned_zone_id'])]
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable
 {
@@ -23,6 +23,11 @@ class User extends Authenticatable
     public function location(): BelongsTo
     {
         return $this->belongsTo(Location::class);
+    }
+
+    public function assignedZone(): BelongsTo
+    {
+        return $this->belongsTo(Zone::class, 'assigned_zone_id');
     }
 
     /**

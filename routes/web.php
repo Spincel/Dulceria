@@ -59,6 +59,7 @@ Route::post('/inventory/adjust', [InventoryController::class, 'adjust'])->name('
 // Etapa 2: Vendedores de Zona (Offline), Surtido en Almacén, Clientes, Pagos y Entregas
 Route::get('/customers', [CustomerController::class, 'index'])->name('customers.index');
 Route::post('/customers', [CustomerController::class, 'store'])->name('customers.store');
+Route::put('/customers/{customer}', [CustomerController::class, 'update'])->name('customers.update');
 Route::post('/zones', [CustomerController::class, 'storeZone'])->name('zones.store');
 
 Route::get('/zona', [ZoneOrderController::class, 'zonaApp'])->name('zona.app');

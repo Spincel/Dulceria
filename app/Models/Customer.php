@@ -14,7 +14,10 @@ class Customer extends Model
         'business_type',
         'contact_name',
         'phone',
+        'rfc',
         'address',
+        'latitude',
+        'longitude',
         'price_tier',
         'credit_limit',
         'current_balance',
@@ -25,6 +28,8 @@ class Customer extends Model
     protected function casts(): array
     {
         return [
+            'latitude' => 'float',
+            'longitude' => 'float',
             'credit_limit' => 'decimal:2',
             'current_balance' => 'decimal:2',
             'is_active' => 'boolean',
