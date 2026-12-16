@@ -70,6 +70,7 @@ Route::get('/coverage-map', [CoverageMapController::class, 'index'])->name('cove
 
 Route::get('/warehouse/fulfillment', [ZoneOrderController::class, 'fulfillment'])->name('warehouse.fulfillment');
 Route::get('/orders', [ZoneOrderController::class, 'orders'])->name('orders.index');
+Route::get('/collections', [ZoneOrderController::class, 'collections'])->name('collections.index');
 
 Route::post('/orders/{order}/start-picking', [ZoneOrderController::class, 'startPicking'])->name('orders.start-picking');
 Route::post('/orders/{order}/complete-picking', [ZoneOrderController::class, 'completePicking'])->name('orders.complete-picking');

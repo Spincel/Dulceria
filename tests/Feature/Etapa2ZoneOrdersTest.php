@@ -24,6 +24,7 @@ class Etapa2ZoneOrdersTest extends TestCase
         $this->get('/zona')->assertStatus(200);
         $this->get('/warehouse/fulfillment')->assertStatus(200);
         $this->get('/orders')->assertStatus(200);
+        $this->get('/collections')->assertStatus(200);
         $this->get('/customers')->assertStatus(200);
         $this->get('/coverage-map')->assertStatus(200);
 

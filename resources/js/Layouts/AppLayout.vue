@@ -25,6 +25,7 @@ import {
     Tag,
     Truck,
     Users,
+    Wallet,
     Wifi,
     WifiOff,
     X,
@@ -55,6 +56,7 @@ const isZoneSection = computed(() => {
         url.startsWith('/zona') ||
         url.startsWith('/warehouse/fulfillment') ||
         url.startsWith('/orders') ||
+        url.startsWith('/collections') ||
         url.startsWith('/customers') ||
         url.startsWith('/coverage-map')
     );
@@ -77,7 +79,8 @@ const catalogSubItems = [
 const zoneSubItems = [
     { label: 'App Vendedor (Offline)', href: '/zona', icon: Smartphone, match: (url) => url.startsWith('/zona') },
     { label: 'Surtido en Almacén', href: '/warehouse/fulfillment', icon: ClipboardCheck, match: (url) => url.startsWith('/warehouse/fulfillment') },
-    { label: 'Pedidos y Cobranza', href: '/orders', icon: Receipt, match: (url) => url.startsWith('/orders') },
+    { label: 'Pedidos y Entregas', href: '/orders', icon: Receipt, match: (url) => url.startsWith('/orders') },
+    { label: 'Cobranza y Saldos', href: '/collections', icon: Wallet, match: (url) => url.startsWith('/collections') },
     { label: 'Clientes y Zonas', href: '/customers', icon: Users, match: (url) => url.startsWith('/customers') },
     { label: 'Mapa y Calor Ventas', href: '/coverage-map', icon: Flame, match: (url) => url.startsWith('/coverage-map') },
 ];

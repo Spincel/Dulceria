@@ -1,7 +1,7 @@
 <script setup>
 import { nextTick, onMounted, onUnmounted, ref } from 'vue';
-import { Head, router, useForm } from '@inertiajs/vue3';
-import { AlertTriangle, CheckCircle2, CreditCard, MapPin, Navigation, PenTool, Receipt, Truck, X, XCircle } from 'lucide-vue-next';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
+import { AlertTriangle, CheckCircle2, MapPin, Navigation, PenTool, Truck, Wallet, X, XCircle } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
 import OrderRouteMapModal from '../../Components/OrderRouteMapModal.vue';
 import { echo } from '../../echo';
@@ -13,7 +13,6 @@ const props = defineProps({
 });
 
 const statusFilter = ref(props.filters.status || '');
-const paymentFilter = ref(props.filters.payment_status || '');
 const routeModalOpen = ref(false);
 const routeModalOrder = ref(null);
 const routeModalMultiOrders = ref([]);
@@ -51,34 +50,7 @@ onUnmounted(() => {
 const applyFilters = () => {
     router.get('/orders', {
         status: statusFilter.value || undefined,
-        payment_status: paymentFilter.value || undefined,
     }, { preserveState: true, replace: true });
-};
-
-// Modal Abono / Pago
-const paymentModalOrder = ref(null);
-const paymentForm = useForm({
-    amount: 0,
-    method: 'cash',
-    reference: '',
-    notes: '',
-});
-
-const openPaymentModal = (order) => {
-    paymentModalOrder.value = order;
-    paymentForm.amount = order.balance_due;
-    paymentForm.method = 'cash';
-    paymentForm.reference = '';
-    paymentForm.notes = '';
-};
-
-const submitPayment = () => {
-    paymentForm.post(`/orders/${paymentModalOrder.value.id}/payments`, {
-        preserveScroll: true,
-        onSuccess: () => {
-            paymentModalOrder.value = null;
-        },
-    });
 };
 
 // Modal Confirmar Entrega con Firma Digital
@@ -179,13 +151,13 @@ const money = (v) =>
 </script>
 
 <template>
-    <Head title="Pedidos, Pagos y Entregas" />
+    <Head title="Pedidos y Entregas en Ruta" />
 
     <AppLayout>
         <template #header>
             <div>
-                <h1 class="text-lg font-bold text-slate-900">Seguimiento de Pedidos, Pagos y Entregas</h1>
-                <p class="text-xs text-slate-500">Control completo de abonos, saldos por cobrar y confirmación de entrega en ruta</p>
+                <h1 class="text-lg font-bold text-slate-900">Seguimiento de Pedidos y Entregas</h1>
+                <p class="text-xs text-slate-500">Estatus logístico de surtido, ruta, ubicación en mapa y confirmación de entrega con firma digital</p>
             </div>
         </template>
 
@@ -201,22 +173,23 @@ const money = (v) =>
                     <option value="delivered">Entregado</option>
                     <option value="cancelled">Cancelado</option>
                 </select>
-
-                <select v-model="paymentFilter" class="rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white" @change="applyFilters">
-                    <option value="">Todos los estatus de pago</option>
-                    <option value="pending">Pendiente</option>
-                    <option value="partial">Abono Parcial</option>
-                    <option value="paid">Pagado</option>
-                </select>
             </div>
 
-            <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
-                @click="openAllRoutesMap"
-            >
-                <Navigation class="h-3.5 w-3.5" /> Mapa General de Entregas
-            </button>
+            <div class="flex flex-wrap gap-2">
+                <Link
+                    href="/collections"
+                    class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                >
+                    <Wallet class="h-3.5 w-3.5" /> Ir a Cobranza
+                </Link>
+                <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                    @click="openAllRoutesMap"
+                >
+                    <Navigation class="h-3.5 w-3.5" /> Mapa General de Entregas
+                </button>
+            </div>
         </section>
 
         <!-- Tarjetas de pedidos -->
@@ -266,15 +239,6 @@ const money = (v) =>
                     </div>
                 </div>
 
-                <!-- Historial de abonos -->
-                <div v-if="o.payments.length" class="rounded-xl bg-slate-50 p-2.5 text-xs space-y-1">
-                    <p class="font-semibold text-slate-700 flex items-center gap-1"><Receipt class="h-3.5 w-3.5" /> Abonos registrados:</p>
-                    <div v-for="p in o.payments" :key="p.id" class="flex justify-between text-slate-600">
-                        <span>{{ p.paid_at }} • {{ p.method }} {{ p.reference ? `(${p.reference})` : '' }}</span>
-                        <strong class="text-emerald-700">{{ money(p.amount) }}</strong>
-                    </div>
-                </div>
-
                 <!-- Acciones -->
                 <div class="flex flex-wrap justify-between items-center gap-2 pt-1">
                     <button
@@ -286,14 +250,13 @@ const money = (v) =>
                     </button>
 
                     <div class="flex flex-wrap justify-end gap-2">
-                    <button
-                        v-if="o.balance_due > 0 && o.status !== 'cancelled'"
-                        type="button"
-                        class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-                        @click="openPaymentModal(o)"
-                    >
-                        <CreditCard class="h-3.5 w-3.5" /> Registrar Abono / Pago
-                    </button>
+                        <Link
+                            v-if="o.balance_due > 0 && o.status !== 'cancelled'"
+                            :href="`/collections?customer_id=${o.customer_id}`"
+                            class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                        >
+                            <Wallet class="h-3.5 w-3.5" /> Cobrar en Cobranza
+                        </Link>
 
                     <button
                         v-if="['ready_for_route', 'in_delivery'].includes(o.status)"
@@ -320,42 +283,6 @@ const money = (v) =>
                 Aún no hay pedidos de zona registrados.
             </p>
         </section>
-
-        <!-- Modal Registrar Abono -->
-        <div v-if="paymentModalOrder" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-            <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
-                <div class="flex items-center justify-between">
-                    <h3 class="text-base font-bold text-slate-900">Registrar Pago — {{ paymentModalOrder.folio }}</h3>
-                    <button type="button" class="text-slate-400 hover:text-slate-600" @click="paymentModalOrder = null">
-                        <X class="h-5 w-5" />
-                    </button>
-                </div>
-
-                <form class="space-y-3" @submit.prevent="submitPayment">
-                    <p class="text-xs text-slate-600">Saldo pendiente: <strong class="text-rose-600">{{ money(paymentModalOrder.balance_due) }}</strong></p>
-                    <div>
-                        <label class="block text-xs font-semibold text-slate-700 mb-1">Monto a abonar ($) *</label>
-                        <input v-model.number="paymentForm.amount" type="number" step="0.01" min="0.01" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold" />
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-slate-700 mb-1">Método de pago</label>
-                        <select v-model="paymentForm.method" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white">
-                            <option value="cash">Efectivo</option>
-                            <option value="transfer">Transferencia</option>
-                            <option value="card">Tarjeta</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-slate-700 mb-1">Referencia / Folio transferencia</label>
-                        <input v-model="paymentForm.reference" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-                    </div>
-                    <div class="flex justify-end gap-2 pt-2">
-                        <button type="button" class="rounded-xl border border-slate-300 px-4 py-2 text-xs" @click="paymentModalOrder = null">Cancelar</button>
-                        <button type="submit" :disabled="paymentForm.processing" class="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white">Guardar Pago</button>
-                    </div>
-                </form>
-            </div>
-        </div>
 
         <!-- Modal Confirmar Entrega con Firma Digital -->
         <div v-if="deliverModalOrder" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">

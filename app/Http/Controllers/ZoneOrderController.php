@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Customer;
 use App\Models\InventoryStock;
 use App\Models\Location;
+use App\Models\OrderPayment;
 use App\Models\Product;
 use App\Models\User;
 use App\Models\Vehicle;
@@ -154,6 +155,77 @@ class ZoneOrderController extends Controller
             'filters' => [
                 'status' => $status,
                 'payment_status' => $paymentStatus,
+            ],
+        ]);
+    }
+
+    public function collections(Request $request): Response
+    {
+        $search = trim((string) $request->string('search'));
+        $paymentStatus = (string) $request->string('payment_status', 'receivable');
+        $customerId = $request->integer('customer_id');
+
+        $orders = ZoneOrder::query()
+            ->with(['customer', 'zone', 'sellerAssignedZone', 'warehouseLocation', 'vehicle', 'items.product', 'items.presentation', 'payments'])
+            ->where('status', '!=', 'cancelled')
+            ->when($paymentStatus === 'receivable', fn ($q) => $q->whereIn('payment_status', ['pending', 'partial']))
+            ->when(in_array($paymentStatus, ['pending', 'partial', 'paid'], true), fn ($q) => $q->where('payment_status', $paymentStatus))
+            ->when($customerId > 0, fn ($q) => $q->where('customer_id', $customerId))
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('folio', 'like', "%{$search}%")
+                        ->orWhereHas('customer', fn ($c) => $c->where('name', 'like', "%{$search}%"));
+                });
+            })
+            ->latest('id')
+            ->limit(80)
+            ->get();
+
+        $debtorCustomers = Customer::query()
+            ->with('zone')
+            ->where('current_balance', '>', 0)
+            ->orderByDesc('current_balance')
+            ->get()
+            ->map(fn (Customer $c) => [
+                'id' => $c->id,
+                'name' => $c->name,
+                'contact_name' => $c->contact_name,
+                'phone' => $c->phone,
+                'zone_name' => $c->zone?->name ?? 'Sin zona',
+                'credit_limit' => (float) $c->credit_limit,
+                'current_balance' => (float) $c->current_balance,
+            ]);
+
+        $recentPayments = OrderPayment::query()
+            ->with(['order:id,folio', 'customer:id,name'])
+            ->latest('paid_at')
+            ->limit(25)
+            ->get()
+            ->map(fn (OrderPayment $p) => [
+                'id' => $p->id,
+                'folio' => $p->order?->folio,
+                'customer_name' => $p->customer?->name,
+                'method' => $p->method,
+                'amount' => (float) $p->amount,
+                'reference' => $p->reference,
+                'notes' => $p->notes,
+                'paid_at' => $p->paid_at?->format('d/m/Y H:i'),
+            ]);
+
+        return Inertia::render('Collections/Index', [
+            'orders' => $this->formatOrders($orders),
+            'debtorCustomers' => $debtorCustomers,
+            'recentPayments' => $recentPayments,
+            'summary' => [
+                'total_receivable' => round((float) ZoneOrder::where('status', '!=', 'cancelled')->sum('balance_due'), 2),
+                'collected_today' => round((float) OrderPayment::whereDate('paid_at', today())->sum('amount'), 2),
+                'pending_orders_count' => ZoneOrder::where('status', '!=', 'cancelled')->whereIn('payment_status', ['pending', 'partial'])->count(),
+                'debtor_customers_count' => $debtorCustomers->count(),
+            ],
+            'filters' => [
+                'search' => $search,
+                'payment_status' => $paymentStatus,
+                'customer_id' => $customerId ?: '',
             ],
         ]);
     }

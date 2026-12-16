@@ -64,10 +64,10 @@ En una operación donde **toda la mercancía llega por tráiler al Almacén Gene
 - **Operación Offline-First (`DulceriaOfflineDB`):** descarga catálogo, existencias de Almacén y cartera de clientes al dispositivo; permite levantar pedidos y anticipos sin internet y sincroniza idempotentemente (`client_uuid`) en `/api/zona/sync` al volver la señal.
 - **Avisos en vivo desde Almacén:** cuando Almacén inicia surtido, deja listo el pedido o lo despacha a ruta, el vendedor recibe alerta visual y sonora en tiempo real con acceso directo al mapa de entrega.
 
-### 5. Tablero de Surtido en Tiempo Real y Cobranza (`/warehouse/fulfillment`, `/orders`)
+### 5. Tablero de Surtido en Tiempo Real, Pedidos y Cobranza Separada (`/warehouse/fulfillment`, `/orders`, `/collections`)
 - **Surtido en Almacén (`/warehouse/fulfillment`):** recepción instantánea vía Reverb WebSockets, verificación con pistola USB, ajuste de cantidades surtidas, etiqueta `Otra Zona` cuando aplica y asignación de unidad de flotilla/chofer.
-- **Pedidos, Pagos y Entregas (`/orders`):** seguimiento completo del ciclo (`Confirmado → En Surtido → Listo para Ruta → En Entrega → Entregado`), registro de abonos parciales/totales (`Efectivo, Transferencia, Tarjeta`), saldo de clientes y confirmación de entrega con firma digital en pantalla.
-- **Mapa de Ruta por Pedido o Multi-Parada:** cálculo de ruta en calle desde Almacén General o GPS actual y apertura directa en **Google Maps** o **Waze**.
+- **Pedidos y Entregas (`/orders`):** seguimiento exclusivamente logístico del ciclo (`Confirmado → En Surtido → Listo para Ruta → En Entrega → Entregado`), mapa de ruta por pedido o multi-parada (Google Maps / Waze) y confirmación de entrega con firma digital en pantalla.
+- **Cobranza y Saldos (`/collections`):** módulo independiente de cuentas por cobrar con cartera de clientes con adeudo, saldos pendientes por pedido, registro de abonos (`Efectivo, Transferencia, Tarjeta`) y bitácora diaria de cobros recibidos.
 
 ### 6. Cartera Geolocalizada y Mapa de Calor Comercial (`/customers`, `/coverage-map`)
 - **Clientes y Zonas (`/customers`):** registro y edición con establecimiento, responsable, teléfono, RFC opcional, autocompletado de direcciones tipo Google Maps (Nominatim), botón **Mi GPS** y pin arrastrable en mapa Leaflet.
