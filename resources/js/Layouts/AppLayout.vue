@@ -21,6 +21,7 @@ import {
     Percent,
     PlusCircle,
     Receipt,
+    ScanBarcode,
     Smartphone,
     Tag,
     Truck,
@@ -138,6 +139,15 @@ onUnmounted(() => {
                     <span>Panel Principal</span>
                 </Link>
 
+                <Link
+                    href="/pos"
+                    class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition"
+                    :class="$page.url.startsWith('/pos') ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'"
+                >
+                    <ScanBarcode class="h-4 w-4 shrink-0" />
+                    <span>Punto de Venta (POS)</span>
+                </Link>
+
                 <!-- Submenú Catálogo y Costos -->
                 <div class="space-y-1">
                     <button
@@ -239,6 +249,16 @@ onUnmounted(() => {
                     >
                         <LayoutDashboard class="h-4 w-4" />
                         <span>Panel Principal</span>
+                    </Link>
+
+                    <Link
+                        href="/pos"
+                        class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium"
+                        :class="$page.url.startsWith('/pos') ? 'bg-violet-600 text-white' : 'text-slate-300 hover:bg-slate-800'"
+                        @click="mobileMenuOpen = false"
+                    >
+                        <ScanBarcode class="h-4 w-4" />
+                        <span>Punto de Venta (POS)</span>
                     </Link>
 
                     <div class="pt-1 pb-1">

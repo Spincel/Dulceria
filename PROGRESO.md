@@ -57,9 +57,13 @@ Sistema web moderno (**Laravel 13 + Vue 3 + Inertia.js + Tailwind CSS v4 + PWA O
 - [x] Mapa de ubicación y trazado de ruta (`OrderRouteMapModal.vue`) en Almacén (`/warehouse/fulfillment`), Vendedor (`/zona`) y Pedidos (`/orders`) con origen Almacén o GPS actual, distancia/ruta por calles (OSRM) y apertura directa en Google Maps / Waze.
 - [x] Separación de módulos operativos: **Pedidos y Entregas (`/orders`)** enfocado en logística/firma digital/rutas, **Modo Tablet con auto-impresión de comandas** y checklist físico de carga a unidad, y **Cobranza y Saldos (`/collections`)** con indicador de entrega, cobro en efectivo/tarjeta/transferencia e impresión de recibos térmicos (`ThermalTicketModal.vue`, 58mm/80mm/Carta).
 
+### Etapa 3 — Punto de Venta (POS) Matriz y Sucursales (COMPLETADA)
+- [x] Tablas y modelos: `pos_sessions`, `pos_sales`, `pos_sale_items` (`PosService`, `PosController`).
+- [x] Caja multi-sucursal (`/pos`) para `Matriz (Venta al Público)`, `Sucursal Centro` y `Sucursal Norte` con descuento automático de inventario por sucursal en Kardex.
+- [x] Venta por caja/pieza con lector USB automático y cámara, tarifa por cliente (`Público / Mayoreo / Zona`), cobro en **Efectivo (con cálculo de cambio), Tarjeta, Transferencia o Mixto**, impresión de ticket térmico (`58mm/80mm`), apertura de caja, **Corte X** en vivo y cierre **Corte Z** con diferencia.
+
 ### Pendiente (Siguientes Etapas)
-- **Etapa 3:** POS Matriz y Sucursales (lector USB, cortes X/Z, tickets térmicos).
-- **Etapa 4:** Dashboard de rotación ABC, alertas de compra y utilidades.
+- **Etapa 4:** Usuarios, Roles/Permisos (Spatie), autorización de crédito, asignación oficial de zona y Dashboard de rotación ABC/utilidades.
 - **Etapa 5:** Tienda en línea y despliegue final en servidor cloud.
 
 ---

@@ -7,6 +7,7 @@ use App\Http\Controllers\CustomerController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\InventoryController;
 use App\Http\Controllers\LocationController;
+use App\Http\Controllers\PosController;
 use App\Http\Controllers\PricingRuleController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\PurchaseReceiptController;
@@ -78,3 +79,9 @@ Route::post('/orders/{order}/dispatch', [ZoneOrderController::class, 'dispatchOr
 Route::post('/orders/{order}/deliver', [ZoneOrderController::class, 'deliverOrder'])->name('orders.deliver');
 Route::post('/orders/{order}/payments', [ZoneOrderController::class, 'recordPayment'])->name('orders.payments.store');
 Route::post('/orders/{order}/cancel', [ZoneOrderController::class, 'cancelOrder'])->name('orders.cancel');
+
+// Etapa 3: Punto de Venta (POS) Matriz Público y Sucursales + Cortes X/Z
+Route::get('/pos', [PosController::class, 'index'])->name('pos.index');
+Route::post('/pos/open', [PosController::class, 'openSession'])->name('pos.open');
+Route::post('/pos/sales', [PosController::class, 'storeSale'])->name('pos.sales.store');
+Route::post('/pos/sessions/{session}/close', [PosController::class, 'closeSession'])->name('pos.sessions.close');

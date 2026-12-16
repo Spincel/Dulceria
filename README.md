@@ -76,14 +76,18 @@ En una operación donde **toda la mercancía llega por tráiler al Almacén Gene
   2. **Cobertura de Clientes:** distribución de tiendas por zona y detección de zonas sin cobertura o clientes sin geolocalizar.
   3. **Demanda por Producto:** ilumina en qué puntos y zonas se vende más cada dulce específico, acompañado de ranking por zona y productos estrella.
 
+### 7. Punto de Venta (POS) Matriz y Sucursales (`/pos`)
+- **Apertura y Cortes X / Z:** apertura con fondo inicial por sucursal (`Matriz Público`, `Sucursal Centro`, `Sucursal Norte`), resumen en vivo (**Corte X**) y cierre con conteo físico y diferencia (**Corte Z**).
+- **Cobro ágil por caja y pieza:** lectura automática con pistola USB o cámara, cálculo de cambio en efectivo, cobro con tarjeta, transferencia o pago mixto, descuento instantáneo en el inventario de la sucursal y ticket térmico imprimible (`58mm/80mm`).
+
 ---
 
 ## 🗺️ Etapas del Proyecto
 
 - [x] **Etapa 0 — Base Docker, Laravel 13, Vue 3, Reverb y PWA:** entorno contenedorizado listo para operar local y publicar por Cloudflare Tunnel.
 - [x] **Etapa 1 — Catálogo Único, Costos Centralizados, Almacén, Tráilers, Traspasos y Flotilla:** completada y probada.
-- [x] **Etapa 2 — Vendedores de Zona Offline, Surtido en Vivo, Mapas, Calor de Ventas, Pagos y Entregas:** completada y probada.
-- [ ] **Etapa 3 — Punto de Venta (POS) Matriz y Sucursales:** cobro ágil por caja/pieza con lector USB, tickets térmicos, aperturas/cortes X y Z y facturación CFDI opcional.
+- [x] **Etapa 2 — Vendedores de Zona Offline, Surtido en Vivo, Mapas, Calor de Ventas, Pedidos y Cobranza Separada:** completada y probada.
+- [x] **Etapa 3 — Punto de Venta (POS) Matriz y Sucursales:** cobro por caja/pieza con lector USB, efectivo/tarjeta/transferencia/mixto, tickets térmicos y apertura/cortes X y Z.
 - [ ] **Etapa 4 — Usuarios, Roles/Permisos y Analítica Avanzada:** perfiles operativos (`admin`, `compras`, `almacen_jefe`, `surtidor`, `cajero`, `vendedor_zona`, `repartidor`), autorización de crédito, asignación formal de rutas y tablero ABC de rotación/utilidades.
 - [ ] **Etapa 5 — Tienda en Línea y Despliegue Cloud:** catálogo B2B/B2C conectado al stock central y despliegue productivo final.
 
