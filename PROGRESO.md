@@ -1,0 +1,80 @@
+# Registro de Progreso — Dulcería ERP
+
+Última actualización: 2026-12-16
+
+## Objetivo General
+Sistema web moderno (**Laravel 13 + Vue 3 + Inertia.js + Tailwind CSS v4 + PWA Offline**) para reemplazar WinCaja / WinMenu / WinVenta, unificando:
+- **Almacén General (Matriz):** Recepción de tráilers, lotes/caducidades, traspasos.
+- **Matriz Público y Sucursales:** Punto de Venta (POS) con stock por ubicación.
+- **Vendedores de Zona (Offline-First):** Levantamiento de pedidos y pagos sin internet desde celular/tablet (IndexedDB) + surtido en tiempo real en Almacén (Laravel Reverb).
+- **Compras, Analítica y Tienda Online.**
+- **Despliegue:** Local con Docker + exposición segura por Cloudflare Tunnel hacia dominio real, y posterior migración a servidor VPS/Cloud.
+
+---
+
+## Reglas Clave del Negocio Confirmadas
+1. **Presentaciones (Cajas y Piezas, sin dulce suelto):**
+   - Cada producto define su unidad base mínima de venta (ej. `BOLSA CON 30 PIEZA`, factor `1`) y sus presentaciones cerradas (ej. `CARTON CON 20 BOLSA`, factor `20`), cada una con código de barras propio y precios (`Público`, `Mayoreo`, `Zona`).
+2. **Costos Centralizados:**
+   - Un costo maestro por unidad base actualiza/recalcula precios en todas las ubicaciones con historial (`product_cost_histories`).
+3. **Offline en Celular:**
+   - Base local IndexedDB (`DulceriaOfflineDB` vía Dexie.js) + Service Worker PWA (`vite-plugin-pwa`) + API Sanctum.
+
+---
+
+## Estado por Etapas
+
+### Etapa 0 — Base Docker, Laravel 13 y Vue 3 (COMPLETADA)
+- `docker-compose.yml` con: `app` (PHP 8.3-FPM), `nginx` (puerto `8080`, proxy `/app` a Reverb), `mysql` (8.4), `redis` (7), `queue`, `reverb`, perfil `vite` (Node 22 + volumen `node_modules_data`), perfil `tunnel` (`cloudflared`).
+- Paquetes backend: `inertiajs/inertia-laravel`, `laravel/sanctum`, `laravel/reverb`, `spatie/laravel-permission`.
+- Paquetes frontend: `vue` 3, `@inertiajs/vue3`, `pinia`, `dexie`, `laravel-echo`, `pusher-js`, `vite-plugin-pwa`, `tailwindcss` v4.
+
+### Etapa 1 — Catálogo, Costos Centralizados, Almacén General y Traspasos (COMPLETADA)
+- **Migraciones aplicadas:**
+  - `locations`, `categories`, `suppliers`, `products`, `product_presentations`, `product_cost_histories`
+  - `inventory_stocks`, `inventory_batches`, `inventory_movements`
+  - `purchase_receipts`, `purchase_receipt_items`, `stock_transfers`, `stock_transfer_items`
+  - `catalog_references`, `pricing_rules`, `vehicles`
+- **Servicios transaccionales:** `InventoryService`, `PricingService`, `PurchaseReceiptService`, `StockTransferService`, `InvoiceParserService`, `CatalogBackupParserService`, `AlertService`.
+- **Seeder inicial:** `DulceriaInitialSeeder` (4 ubicaciones, admin, 3 proveedores, 2 vehículos de flotilla, 4 productos muestra).
+- **Funcionalidades implementadas y probadas (8 tests / 63 assertions):**
+  - [x] Submenú desplegable en **Catálogo y Costos** (`Productos y Costos`, `Nuevo Producto`, `Categorías`, `Reglas de Márgenes`, `Importar BD / Catálogo`).
+  - [x] Formulario compacto en 2 columnas (`/products/create` y `/products/{id}/edit`) sin campos duplicados, selector `Solo 1 presentación` vs `Cartón/Caja + Unidad menor`, separación `Empaque` + `Piezas que trae` y calculadora rápida de costo desde caja.
+  - [x] Detección automática global de lector USB (`useBarcodeScanner.js`) + cámara opcional (`html5-qrcode`).
+  - [x] Estandarización de márgenes global, por categoría y aplicación masiva/selectiva (`/pricing-rules`) + edición bidireccional Precio ($) ↔ Margen (%).
+  - [x] Módulo de importación multi-formato (`/catalog/import`): **CSV**, **Excel (`.xlsx`/`.xls`)**, **Access (`.mdb`/`.accdb` con `mdbtools`)**, **`.zip`** y **`.sql`**.
+  - [x] Recepción de Tráilers (`/purchases`) en 2 modos (*Lista General / Escaneo* y *Por Proveedor / Factura*) con lectura de **XML CFDI, PDF, Excel/CSV e imagen OCR**, y tabla comparativa `Tenemos | Lista | Llegaron | Quedará`.
+  - [x] Traspasos (`/transfers`) con pestaña de **Flotilla** integrada, alta rápida de vehículos, escáner USB, comparativa Origen vs Destino y línea de tiempo (`Solicitado → En Tránsito → Recibido`).
+  - [x] Tablero Principal en vivo (`/`) con gráficas (`Chart.js`) y Campana Global de Notificaciones.
+
+### Etapa 2 — Vendedores de Zona Offline, Surtido en Vivo, Pagos y Entregas (COMPLETADA)
+- [x] Tablas y modelos: `zones`, `customers`, `zone_orders`, `zone_order_items`, `order_payments`.
+- [x] Sync API idempotente (`client_uuid` en `/api/zona/bootstrap` y `/api/zona/sync`) + WebSockets en tiempo real (`ZoneOrderUpdated` sobre Laravel Reverb canal `warehouse.fulfillment`).
+- [x] PWA Offline-First en IndexedDB (`Dexie.js`, `/zona`, `Zona/App.vue`) para celular/tablet del vendedor de zona (descarga catálogo/clientes y registra pedidos/anticipos sin señal, auto-sincronizando al recuperar internet).
+- [x] Tablero de surtido en vivo en Almacén General (`/warehouse/fulfillment`, `Warehouse/Fulfillment.vue`) con alerta sonora/visual, checklist con escáner USB, apartado automático (`quantity_reserved`) y asignación de vehículo/chofer de `vehicles`.
+- [x] Cartera de clientes/rutas (`/customers`) y seguimiento de pedidos, abonos/pagos y confirmación de entrega con firma digital (`/orders`).
+
+### Pendiente (Siguientes Etapas)
+- **Etapa 3:** POS Matriz y Sucursales (lector USB, cortes X/Z, tickets térmicos).
+- **Etapa 4:** Dashboard de rotación ABC, alertas de compra y utilidades.
+- **Etapa 5:** Tienda en línea y despliegue final en servidor cloud.
+
+---
+
+## Comandos para retomar el proyecto después de una pausa
+```powershell
+# Levantar todos los servicios en Docker
+docker compose up -d app nginx mysql redis queue reverb
+
+# Ver estado de contenedores
+docker compose ps
+
+# Entrar a la app en navegador
+# http://localhost:8080
+
+# Correr pruebas automatizadas
+docker exec dulceria_app php artisan test
+
+# Compilar frontend (Vue + PWA)
+docker compose run --rm --no-deps vite npm run build
+```
