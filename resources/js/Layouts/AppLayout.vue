@@ -13,6 +13,7 @@ import {
     ClipboardList,
     CloudOff,
     FileSpreadsheet,
+    Flame,
     FolderTree,
     LayoutDashboard,
     Menu,
@@ -54,7 +55,8 @@ const isZoneSection = computed(() => {
         url.startsWith('/zona') ||
         url.startsWith('/warehouse/fulfillment') ||
         url.startsWith('/orders') ||
-        url.startsWith('/customers')
+        url.startsWith('/customers') ||
+        url.startsWith('/coverage-map')
     );
 });
 
@@ -77,6 +79,7 @@ const zoneSubItems = [
     { label: 'Surtido en Almacén', href: '/warehouse/fulfillment', icon: ClipboardCheck, match: (url) => url.startsWith('/warehouse/fulfillment') },
     { label: 'Pedidos y Cobranza', href: '/orders', icon: Receipt, match: (url) => url.startsWith('/orders') },
     { label: 'Clientes y Zonas', href: '/customers', icon: Users, match: (url) => url.startsWith('/customers') },
+    { label: 'Mapa y Calor Ventas', href: '/coverage-map', icon: Flame, match: (url) => url.startsWith('/coverage-map') },
 ];
 
 const otherNavItems = [

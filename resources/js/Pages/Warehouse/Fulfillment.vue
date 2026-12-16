@@ -254,7 +254,6 @@ const money = (v) =>
                 </button>
             </div>
 
-            <div class="flex flex-wrap gap-2">
                 <button
                     type="button"
                     class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
@@ -263,15 +262,6 @@ const money = (v) =>
                     <Navigation class="h-3.5 w-3.5" />
                     Ver Mapa General de Rutas
                 </button>
-                <button
-                    type="button"
-                    class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    @click="router.reload({ only: ['orders'] })"
-                >
-                    <RefreshCw class="h-3.5 w-3.5" />
-                    Refrescar Cola
-                </button>
-            </div>
         </section>
 
         <!-- Lista de pedidos para surtir -->

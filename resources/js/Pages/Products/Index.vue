@@ -1,5 +1,5 @@
 <script setup>
-import { reactive, ref } from 'vue';
+import { reactive, ref, watch } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
 import { Camera, Check, DollarSign, History, Pencil, Plus, Search, Sparkles, X } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
@@ -27,12 +27,18 @@ const getSelectedPresentation = (product) => {
     );
 };
 
+let filterTimer = null;
 const applyFilters = () => {
     router.get('/products', {
         search: search.value || undefined,
         category_id: categoryId.value || undefined,
     }, { preserveState: true, replace: true });
 };
+
+watch(search, () => {
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(applyFilters, 300);
+});
 
 const onBarcodeDetected = (code) => {
     search.value = code;
@@ -127,17 +133,25 @@ const money = (value) =>
             </div>
         </template>
 
-        <!-- Barra de filtros con lector automático + ícono discreto de cámara -->
+        <!-- Barra de filtros automáticos con lector USB + ícono discreto de cámara -->
         <section class="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between bg-white p-4 rounded-2xl border border-slate-200">
-            <form class="flex flex-1 flex-wrap gap-2" @submit.prevent="applyFilters">
+            <div class="flex flex-1 flex-wrap gap-2">
                 <div class="relative flex-1 min-w-[230px]">
                     <Search class="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                         v-model="search"
                         type="text"
-                        placeholder="Buscar por nombre, SKU, marca o escanea directo con lector USB..."
-                        class="w-full rounded-xl border border-slate-300 pl-9 pr-10 py-2 text-sm focus:border-violet-500 focus:outline-none"
+                        placeholder="Filtrar automático por nombre, SKU, marca o lector USB..."
+                        class="w-full rounded-xl border border-slate-300 pl-9 pr-14 py-2 text-sm focus:border-violet-500 focus:outline-none"
                     />
+                    <button
+                        v-if="search"
+                        type="button"
+                        class="absolute right-8 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        @click="search = ''"
+                    >
+                        <X class="h-3.5 w-3.5" />
+                    </button>
                     <button
                         type="button"
                         title="Escanear con cámara"
@@ -157,13 +171,7 @@ const money = (value) =>
                         {{ cat.name }}
                     </option>
                 </select>
-                <button
-                    type="submit"
-                    class="rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-                >
-                    Buscar
-                </button>
-            </form>
+            </div>
 
             <Link
                 href="/products/create"

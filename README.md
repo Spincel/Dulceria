@@ -1,58 +1,134 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# 🍬 Dulcería ERP — Plataforma Integral de Distribución, Almacén, Sucursales y Ventas de Zona
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+> **Sistema web moderno y PWA Offline-First** diseñado para unificar en tiempo real la operación completa de una distribuidora y dulcería multi-sucursal, reemplazando sistemas locales aislados (*WinCaja / WinMenu / WinVenta*) por una arquitectura conectada desde computadoras de caja, almacén central, tablets y celulares en ruta.
 
-## About Laravel
+---
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+## 🎯 Propósito del Sistema
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+En una operación donde **toda la mercancía llega por tráiler al Almacén General (Matriz)** y desde ahí abastece a **venta al público en Matriz, Sucursales y Vendedores de Zona**, depender de sistemas de escritorio desconectados genera quiebres de stock, pedidos capturados por mensaje y falta de visibilidad comercial.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+**Dulcería ERP** resuelve esto centralizando en un solo lugar:
 
-## Learning Laravel
+- **Inventario en tiempo real** por ubicación (Almacén General, Matriz Público y Sucursales), con reservas automáticas al levantar pedidos.
+- **Catálogo único y costos centralizados:** actualizar el costo maestro en un solo punto recalcula márgenes y listas de precios (*Público, Mayoreo y Zona*) al instante.
+- **Operación por empaques reales:** manejo estricto de **Unidad Base Mínima** (bolsa/caja con piezas, factor `1`) y **Presentaciones Cerradas** (cartón con cajas/bolsas, factor `N`), cada una con código de barras propio.
+- **App móvil Offline-First para Vendedores de Zona:** permite consultar existencias, levantar pedidos y registrar abonos **sin señal de internet**, sincronizando automáticamente al recuperar conexión.
+- **Surtido en vivo en Almacén:** los pedidos llegan al instante mediante WebSockets al tablero de Almacén para surtido, asignación de vehículo/chofer y notificación inmediata al vendedor.
+- **Inteligencia geográfica y rutas:** registro de clientes con autocompletado de direcciones tipo Google Maps, trazado de rutas de entrega y **Mapa Comercial de Cobertura y Calor de Ventas**.
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+---
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+## 🧱 Arquitectura Tecnológica
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
+| Capa | Tecnología | Función principal |
+| :--- | :--- | :--- |
+| **Backend** | Laravel 13 (PHP 8.3) | Reglas de negocio, Kardex transaccional, API de sincronización idempotente y WebSockets |
+| **Frontend & UI** | Vue 3 + Inertia.js v3 + Tailwind CSS v4 | Interfaz reactiva, filtros automáticos sin recargas ni botones redundantes |
+| **Offline-First PWA** | Dexie.js (IndexedDB) + `vite-plugin-pwa` | Base local `DulceriaOfflineDB`, Workbox Service Worker y cola de sincronización offline |
+| **Tiempo Real** | Laravel Reverb + Laravel Echo + Redis | Alertas instantáneas bidireccionales entre Vendedores en campo y Almacén General |
+| **Mapas y Rutas** | Leaflet + OpenStreetMap + Nominatim + OSRM | Pines arrastrables, autocompletado de direcciones, rutas en calle y mapas de calor |
+| **Escaneo y OCR** | `useBarcodeScanner` (lector USB) + `html5-qrcode` + `tesseract.js` | Escaneo automático con pistola USB, cámara móvil y lectura de facturas XML/PDF/Imagen |
+| **Base de Datos** | MySQL 8.4 | Integridad transaccional de lotes, caducidades, movimientos de inventario y saldos |
+| **Infraestructura** | Docker Compose + Nginx + Cloudflare Tunnel (`cloudflared`) | Operación local en contenedores y publicación segura a dominio propio sin abrir puertos |
 
-## Agentic Development
+---
 
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+## 📐 Reglas Clave del Negocio
 
-```bash
-composer require laravel/boost --dev
+1. **Sin venta a granel / empaques definidos:** cada producto define su unidad mínima de venta (`factor = 1`) y presentaciones cerradas de compra/venta (`factor = N`). Todo movimiento en Kardex se convierte internamente a unidades base para garantizar exactitud entre cajas recibidas y bolsas/cajas vendidas.
+2. **Apartado vs. Descuento Físico:** al levantarse un pedido de zona, el stock disponible en Almacén General queda **apartado (`quantity_reserved`)**; al completarse el surtido físico, se libera el apartado y se ejecuta el descuento definitivo en Kardex (`quantity_on_hand`).
+3. **Zonas abiertas con trazabilidad ("Otra Zona"):** las zonas (*Norte, Centro, Sur, Zona 1, 2...*) clasifican la cartera y rutas, pero cualquier vendedor puede consultar y atender establecimientos de otra zona (por vacaciones o apoyo), quedando marcada automáticamente la bandera `Otra Zona` y su motivo.
+4. **Control futuro de crédito por rol:** el alta de establecimientos en campo permite fijar ubicación y datos fiscales opcionales, manteniendo el límite de crédito en un bloque administrativo reservado para gerencia en la etapa de usuarios y permisos.
 
-php artisan boost:install
+---
+
+## 📖 Manual Operativo por Módulos
+
+### 1. Panel Principal (`/`)
+- KPIs en vivo de valor en Almacén General, productos activos, ubicaciones y traspasos en tránsito.
+- Gráficas interactivas (`Chart.js`), alertas de caducidad próxima (60 días), stock bajo mínimo y campana global de notificaciones.
+
+### 2. Catálogo Único, Costos y Migración (`/products`, `/categories`, `/pricing-rules`, `/catalog/import`)
+- **Productos y Costos:** alta y edición en 2 columnas con soporte de 1 sola presentación o empaque compuesto (*Empaque + Piezas que trae*), lector USB automático global y calculadora rápida de costo desde cartón.
+- **Reglas de Márgenes:** estandarización global o por categoría (*Público, Mayoreo, Zona*) con redondeo configurable y edición bidireccional `Precio ($) ↔ Margen (%)`.
+- **Importar BD / Catálogo:** migración desde archivos **CSV, Excel (`.xlsx`/`.xls`), Access (`.mdb`/`.accdb`), `.zip` y `.sql`**, además de catálogo de referencia rápida.
+
+### 3. Recepción de Tráilers, Almacén y Flotilla (`/purchases`, `/transfers`, `/inventory`, `/locations`)
+- **Recepción de Tráilers (`/purchases`):** entrada masiva en 2 modos (*Lista General / Escaneo* y *Por Proveedor / Factura*), lectura automática de **XML CFDI, PDF, Excel/CSV o imagen OCR**, tabla comparativa `Tenemos | Lista | Llegaron | Quedará`, registro de lotes/caducidades y opción de actualizar el costo maestro global al recibir mercancía.
+- **Traspasos y Flotilla (`/transfers`):** envío controlado desde Almacén General hacia Matriz Público o Sucursales (`Solicitado → En Tránsito → Recibido`), con alta rápida de vehículos, placas, chofer asignado y hora de salida.
+- **Existencias y Kardex (`/inventory`):** consulta automática en tiempo real por ubicación, producto o SKU, historial de movimientos, lotes próximos a caducar y ajustes justificados.
+
+### 4. App Vendedor de Zona Offline-First (`/zona`)
+- **Buscador único autocompletable de clientes:** sin clientes preseleccionados por error; al escribir nombre, responsable o calle aparecen de inmediato las coincidencias de toda la cartera.
+- **Operación Offline-First (`DulceriaOfflineDB`):** descarga catálogo, existencias de Almacén y cartera de clientes al dispositivo; permite levantar pedidos y anticipos sin internet y sincroniza idempotentemente (`client_uuid`) en `/api/zona/sync` al volver la señal.
+- **Avisos en vivo desde Almacén:** cuando Almacén inicia surtido, deja listo el pedido o lo despacha a ruta, el vendedor recibe alerta visual y sonora en tiempo real con acceso directo al mapa de entrega.
+
+### 5. Tablero de Surtido en Tiempo Real y Cobranza (`/warehouse/fulfillment`, `/orders`)
+- **Surtido en Almacén (`/warehouse/fulfillment`):** recepción instantánea vía Reverb WebSockets, verificación con pistola USB, ajuste de cantidades surtidas, etiqueta `Otra Zona` cuando aplica y asignación de unidad de flotilla/chofer.
+- **Pedidos, Pagos y Entregas (`/orders`):** seguimiento completo del ciclo (`Confirmado → En Surtido → Listo para Ruta → En Entrega → Entregado`), registro de abonos parciales/totales (`Efectivo, Transferencia, Tarjeta`), saldo de clientes y confirmación de entrega con firma digital en pantalla.
+- **Mapa de Ruta por Pedido o Multi-Parada:** cálculo de ruta en calle desde Almacén General o GPS actual y apertura directa en **Google Maps** o **Waze**.
+
+### 6. Cartera Geolocalizada y Mapa de Calor Comercial (`/customers`, `/coverage-map`)
+- **Clientes y Zonas (`/customers`):** registro y edición con establecimiento, responsable, teléfono, RFC opcional, autocompletado de direcciones tipo Google Maps (Nominatim), botón **Mi GPS** y pin arrastrable en mapa Leaflet.
+- **Mapa de Cobertura y Calor (`/coverage-map`):** tablero geográfico con 3 capas intercambiables:
+  1. **Calor de Ventas ($):** concentra zonas y establecimientos de mayor facturación.
+  2. **Cobertura de Clientes:** distribución de tiendas por zona y detección de zonas sin cobertura o clientes sin geolocalizar.
+  3. **Demanda por Producto:** ilumina en qué puntos y zonas se vende más cada dulce específico, acompañado de ranking por zona y productos estrella.
+
+---
+
+## 🗺️ Etapas del Proyecto
+
+- [x] **Etapa 0 — Base Docker, Laravel 13, Vue 3, Reverb y PWA:** entorno contenedorizado listo para operar local y publicar por Cloudflare Tunnel.
+- [x] **Etapa 1 — Catálogo Único, Costos Centralizados, Almacén, Tráilers, Traspasos y Flotilla:** completada y probada.
+- [x] **Etapa 2 — Vendedores de Zona Offline, Surtido en Vivo, Mapas, Calor de Ventas, Pagos y Entregas:** completada y probada.
+- [ ] **Etapa 3 — Punto de Venta (POS) Matriz y Sucursales:** cobro ágil por caja/pieza con lector USB, tickets térmicos, aperturas/cortes X y Z y facturación CFDI opcional.
+- [ ] **Etapa 4 — Usuarios, Roles/Permisos y Analítica Avanzada:** perfiles operativos (`admin`, `compras`, `almacen_jefe`, `surtidor`, `cajero`, `vendedor_zona`, `repartidor`), autorización de crédito, asignación formal de rutas y tablero ABC de rotación/utilidades.
+- [ ] **Etapa 5 — Tienda en Línea y Despliegue Cloud:** catálogo B2B/B2C conectado al stock central y despliegue productivo final.
+
+---
+
+## 🚀 Puesta en Marcha Local (Docker)
+
+### Servicios incluidos en `docker-compose.yml`
+- `app` (`dulceria_app` — PHP 8.3-FPM)
+- `nginx` (`dulceria_nginx` — puerto HTTP `8080`, proxy WebSocket `/app`)
+- `mysql` (`dulceria_mysql` — MySQL 8.4)
+- `redis` (`dulceria_redis` — Redis 7)
+- `queue` (`dulceria_queue` — Worker Laravel)
+- `reverb` (`dulceria_reverb` — Servidor WebSockets)
+- `vite` (perfil `dev` — Node 22 para compilación/HMR)
+- `cloudflared` (perfil `tunnel` — Cloudflare Tunnel con `CLOUDFLARE_TUNNEL_TOKEN`)
+
+### Comandos principales
+
+```powershell
+# 1. Levantar servicios principales
+docker compose up -d app nginx mysql redis queue reverb
+
+# 2. Ejecutar migraciones y datos iniciales (solo la primera vez o tras actualizar)
+docker exec dulceria_app php artisan migrate
+docker exec dulceria_app php artisan db:seed --class=DulceriaInitialSeeder
+
+# 3. Compilar frontend Vue + PWA
+docker compose run --rm --no-deps vite npm run build
+
+# 4. Ejecutar suite completa de pruebas automatizadas
+docker exec dulceria_app php artisan test
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+Acceso local en navegador: **`http://localhost:8080`**
 
-## Contributing
+### Exposición segura con Cloudflare Tunnel (opcional)
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+```powershell
+# Configurar CLOUDFLARE_TUNNEL_TOKEN en .env y activar perfil tunnel:
+docker compose --profile tunnel up -d
+```
 
-## Code of Conduct
+---
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+## 📄 Documentación Complementaria
 
-## Security Vulnerabilities
-
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
-
-## License
-
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+- Consulta [PROGRESO.md](PROGRESO.md) para ver la bitácora detallada de entregas y verificación técnica por etapa.

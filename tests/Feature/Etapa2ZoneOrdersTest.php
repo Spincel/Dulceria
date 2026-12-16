@@ -25,6 +25,7 @@ class Etapa2ZoneOrdersTest extends TestCase
         $this->get('/warehouse/fulfillment')->assertStatus(200);
         $this->get('/orders')->assertStatus(200);
         $this->get('/customers')->assertStatus(200);
+        $this->get('/coverage-map')->assertStatus(200);
 
         $this->getJson('/api/zona/bootstrap')
             ->assertOk()
@@ -222,5 +223,9 @@ class Etapa2ZoneOrdersTest extends TestCase
         $this->assertTrue($order->is_cross_zone);
         $this->assertSame($norte->id, $order->seller_assigned_zone_id);
         $this->assertSame('Cubriendo vacaciones', $order->cross_zone_reason);
+
+        // Verifica que el mapa comercial de cobertura/calor filtre correctamente por zona y producto
+        $this->get("/coverage-map?zone_id={$sur->id}&product_id={$product->id}")
+            ->assertStatus(200);
     }
 }

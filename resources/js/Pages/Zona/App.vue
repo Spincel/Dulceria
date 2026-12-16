@@ -65,9 +65,22 @@ const assignedSellerZoneId = ref(
 );
 const selectedZoneFilter = ref('');
 const customerSearch = ref('');
+const customerDropdownOpen = ref(false);
 // Importante: nunca preseleccionar un cliente automáticamente; debe elegirlo el vendedor
 const selectedCustomerId = ref('');
 const crossZoneReason = ref('Cubriendo vacaciones / ruta');
+
+const selectCustomer = (customer) => {
+    selectedCustomerId.value = customer.id;
+    customerSearch.value = customer.name;
+    customerDropdownOpen.value = false;
+};
+
+const clearSelectedCustomer = () => {
+    selectedCustomerId.value = '';
+    customerSearch.value = '';
+    customerDropdownOpen.value = true;
+};
 
 const productSearch = ref('');
 const scannerOpen = ref(false);
@@ -415,6 +428,8 @@ const submitOrder = async () => {
         initialPayment.value = 0;
         orderNotes.value = '';
         selectedCustomerId.value = '';
+        customerSearch.value = '';
+        customerDropdownOpen.value = false;
     };
 
     if (navigator.onLine) {
@@ -536,18 +551,9 @@ const statusLabels = {
                     </div>
 
                     <button
+                        v-if="pendingOrders.length"
                         type="button"
                         :disabled="syncBusy || !isOnline"
-                        class="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-3 py-2 text-xs font-semibold hover:bg-white/25 disabled:opacity-50"
-                        @click="downloadCatalogForOffline"
-                    >
-                        <Download class="h-3.5 w-3.5" />
-                        Actualizar Offline
-                    </button>
-
-                    <button
-                        type="button"
-                        :disabled="syncBusy || !isOnline || !pendingOrders.length"
                         class="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-slate-900 hover:bg-violet-50 disabled:opacity-60"
                         @click="runSyncQueue"
                     >
@@ -618,31 +624,73 @@ const statusLabels = {
                         </div>
                     </div>
 
-                    <div class="grid gap-2 sm:grid-cols-2">
-                        <input
-                            v-model="customerSearch"
-                            type="text"
-                            placeholder="Buscar cliente, responsable o calle..."
-                            class="rounded-xl border border-slate-300 px-3 py-2 text-xs"
-                        />
-                        <select
-                            v-model="selectedCustomerId"
-                            class="rounded-xl border px-3 py-2 text-xs font-semibold bg-white"
-                            :class="selectedCustomerId ? 'border-slate-300 text-slate-900' : 'border-amber-400 text-slate-500'"
+                    <div class="relative">
+                        <div class="relative">
+                            <Search class="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <input
+                                v-model="customerSearch"
+                                type="text"
+                                placeholder="Escribe nombre del cliente, responsable o calle para elegir..."
+                                class="w-full rounded-xl border pl-9 pr-9 py-2.5 text-xs sm:text-sm font-medium focus:outline-none focus:border-violet-500"
+                                :class="selectedCustomer ? 'border-emerald-400 bg-emerald-50/40 text-slate-900' : 'border-amber-400 bg-white'"
+                                @focus="customerDropdownOpen = true"
+                                @input="customerDropdownOpen = true; if (selectedCustomer && customerSearch !== selectedCustomer.name) selectedCustomerId = ''"
+                            />
+                            <button
+                                v-if="customerSearch || selectedCustomerId"
+                                type="button"
+                                title="Limpiar / cambiar cliente"
+                                class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                @click="clearSelectedCustomer"
+                            >
+                                <X class="h-4 w-4" />
+                            </button>
+                        </div>
+
+                        <!-- Lista automática en vivo de coincidencias -->
+                        <div
+                            v-if="customerDropdownOpen && !selectedCustomer"
+                            class="mt-1.5 rounded-xl border border-slate-200 bg-white shadow-xl max-h-60 overflow-y-auto divide-y divide-slate-100 z-30"
                         >
-                            <option value="">-- Selecciona un cliente o tiendita --</option>
-                            <option v-for="c in filteredCustomers" :key="c.id" :value="c.id">
-                                {{ c.name }} ({{ c.zone_name || 'Sin zona' }}){{ isCustomerCrossZone(c) ? ' — ⚠ Otra zona' : '' }}
-                            </option>
-                        </select>
+                            <button
+                                v-for="c in filteredCustomers"
+                                :key="c.id"
+                                type="button"
+                                class="w-full text-left px-3.5 py-2.5 hover:bg-violet-50 flex items-center justify-between gap-2 text-xs transition"
+                                @click="selectCustomer(c)"
+                            >
+                                <div class="min-w-0">
+                                    <p class="font-bold text-slate-900 truncate">{{ c.name }}</p>
+                                    <p class="text-[11px] text-slate-500 truncate">
+                                        {{ c.contact_name ? `Resp.: ${c.contact_name} • ` : '' }}{{ c.address || 'Sin dirección' }}
+                                    </p>
+                                </div>
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                    <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                        {{ c.zone_name || 'Sin zona' }}
+                                    </span>
+                                    <span
+                                        v-if="isCustomerCrossZone(c)"
+                                        class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
+                                    >
+                                        ⚠ Otra zona
+                                    </span>
+                                </div>
+                            </button>
+
+                            <div v-if="!filteredCustomers.length" class="px-3.5 py-3 text-xs text-slate-500 flex items-center justify-between">
+                                <span>No hay clientes que coincidan con "{{ customerSearch }}".</span>
+                                <Link href="/customers" class="font-semibold text-violet-700 hover:underline">+ Registrar aquí</Link>
+                            </div>
+                        </div>
                     </div>
 
                     <!-- Aviso si aún no se elige cliente -->
                     <div
-                        v-if="!selectedCustomer"
-                        class="rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-900"
+                        v-if="!selectedCustomer && !customerDropdownOpen"
+                        class="rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-3 py-2 text-xs text-amber-900"
                     >
-                        Aún no has seleccionado ningún establecimiento. Elige un cliente de la lista (puedes ver todas las zonas).
+                        Escribe el nombre de la tiendita o cliente arriba para seleccionarlo automáticamente.
                     </div>
 
                     <!-- Info del cliente seleccionado -->

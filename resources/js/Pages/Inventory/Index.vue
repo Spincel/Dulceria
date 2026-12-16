@@ -1,7 +1,7 @@
 <script setup>
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
-import { Boxes, ClipboardList, Clock, Search, SlidersHorizontal } from 'lucide-vue-next';
+import { Boxes, ClipboardList, Clock, Search, SlidersHorizontal, X } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
 
 const props = defineProps({
@@ -16,6 +16,7 @@ const props = defineProps({
 const activeTab = ref('stocks');
 const locationId = ref(props.filters.location_id || '');
 const search = ref(props.filters.search || '');
+let filterTimer = null;
 
 const applyFilters = () => {
     router.get('/inventory', {
@@ -23,6 +24,11 @@ const applyFilters = () => {
         search: search.value || undefined,
     }, { preserveState: true, replace: true });
 };
+
+watch(search, () => {
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(applyFilters, 300);
+});
 
 const firstProduct = props.products[0];
 const firstPres = firstProduct?.presentations[0];
@@ -70,7 +76,7 @@ const money = (value) =>
 
         <!-- Filtros + Tabs -->
         <section class="bg-white rounded-2xl border border-slate-200 p-4 space-y-4">
-            <form class="flex flex-wrap gap-2" @submit.prevent="applyFilters">
+            <div class="flex flex-wrap gap-2">
                 <select v-model="locationId" class="rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white" @change="applyFilters">
                     <option value="">Todas las ubicaciones</option>
                     <option v-for="loc in props.locations" :key="loc.id" :value="loc.id">{{ loc.name }}</option>
@@ -80,12 +86,14 @@ const money = (value) =>
                     <input
                         v-model="search"
                         type="text"
-                        placeholder="Filtrar por producto o SKU..."
-                        class="w-full rounded-xl border border-slate-300 pl-9 pr-3 py-2 text-sm"
+                        placeholder="Filtrar automático por producto o SKU..."
+                        class="w-full rounded-xl border border-slate-300 pl-9 pr-8 py-2 text-sm"
                     />
+                    <button v-if="search" type="button" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600" @click="search = ''">
+                        <X class="h-3.5 w-3.5" />
+                    </button>
                 </div>
-                <button type="submit" class="rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white">Filtrar</button>
-            </form>
+            </div>
 
             <div class="flex flex-wrap gap-2 border-t border-slate-100 pt-3">
                 <button

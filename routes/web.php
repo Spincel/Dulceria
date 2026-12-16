@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\CatalogImportController;
 use App\Http\Controllers\CategoryController;
+use App\Http\Controllers\CoverageMapController;
 use App\Http\Controllers\CustomerController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\InventoryController;
@@ -64,6 +65,8 @@ Route::post('/zones', [CustomerController::class, 'storeZone'])->name('zones.sto
 
 Route::get('/zona', [ZoneOrderController::class, 'zonaApp'])->name('zona.app');
 Route::post('/zona/orders', [ZoneOrderController::class, 'storeOrder'])->name('zona.orders.store');
+
+Route::get('/coverage-map', [CoverageMapController::class, 'index'])->name('coverage-map.index');
 
 Route::get('/warehouse/fulfillment', [ZoneOrderController::class, 'fulfillment'])->name('warehouse.fulfillment');
 Route::get('/orders', [ZoneOrderController::class, 'orders'])->name('orders.index');
