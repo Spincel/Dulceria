@@ -1,9 +1,10 @@
 <script setup>
 import { nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { Head, Link, router, useForm } from '@inertiajs/vue3';
-import { AlertTriangle, CheckCircle2, MapPin, Navigation, PenTool, Truck, Wallet, X, XCircle } from 'lucide-vue-next';
+import { AlertTriangle, CheckCircle2, ClipboardCheck, MapPin, Navigation, PenTool, Printer, Truck, Wallet, X, XCircle } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
 import OrderRouteMapModal from '../../Components/OrderRouteMapModal.vue';
+import ThermalTicketModal from '../../Components/ThermalTicketModal.vue';
 import { echo } from '../../echo';
 
 const props = defineProps({
@@ -16,6 +17,18 @@ const statusFilter = ref(props.filters.status || '');
 const routeModalOpen = ref(false);
 const routeModalOrder = ref(null);
 const routeModalMultiOrders = ref([]);
+const ticketModalOrder = ref(null);
+const autoPrintIncoming = ref(false);
+
+const itemsCheckSummary = (order) => {
+    const items = order.items || [];
+    const completeCount = items.filter((i) => (i.quantity_picked || 0) >= i.quantity_ordered).length;
+    return {
+        total: items.length,
+        complete: completeCount,
+        allOk: items.length > 0 && completeCount === items.length,
+    };
+};
 
 const openOrderRoute = (order) => {
     routeModalOrder.value = order;
@@ -33,7 +46,20 @@ let echoChannel = null;
 onMounted(() => {
     try {
         echoChannel = echo.channel('warehouse.fulfillment');
-        echoChannel.listen('.zone.order.updated', () => {
+        echoChannel.listen('.zone.order.updated', (event) => {
+            if (autoPrintIncoming.value && event?.order?.action === 'created') {
+                router.reload({
+                    only: ['orders'],
+                    onSuccess: () => {
+                        const created = (props.orders || []).find((o) => o.id === event.order.id);
+                        if (created) {
+                            ticketModalOrder.value = created;
+                            setTimeout(() => window.print(), 350);
+                        }
+                    },
+                });
+                return;
+            }
             router.reload({ only: ['orders'] });
         });
     } catch {
@@ -175,7 +201,13 @@ const money = (v) =>
                 </select>
             </div>
 
-            <div class="flex flex-wrap gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+                <label class="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input v-model="autoPrintIncoming" type="checkbox" class="rounded border-slate-300 text-violet-600" />
+                    <Printer class="h-3.5 w-3.5 text-violet-600" />
+                    Modo Tablet / Auto-imprimir nuevos pedidos
+                </label>
+
                 <Link
                     href="/collections"
                     class="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
@@ -233,21 +265,44 @@ const money = (v) =>
                     </div>
                 </div>
 
-                <div class="grid gap-1 text-xs text-slate-600 sm:grid-cols-2 border-t border-slate-100 pt-2">
-                    <div v-for="i in o.items" :key="i.id">
-                        • {{ i.product_name }}: <strong>{{ i.quantity_picked || i.quantity_ordered }} × {{ i.presentation_name }}</strong> ({{ money(i.subtotal) }})
+                <div class="grid gap-1.5 text-xs text-slate-600 sm:grid-cols-2 border-t border-slate-100 pt-2">
+                    <div v-for="i in o.items" :key="i.id" class="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5">
+                        <span>
+                            <span v-if="i.quantity_picked >= i.quantity_ordered" class="text-emerald-600 font-bold mr-1">✓</span>
+                            <span v-else class="text-amber-600 font-bold mr-1">•</span>
+                            {{ i.product_name }}: <strong>{{ i.quantity_picked || i.quantity_ordered }} / {{ i.quantity_ordered }} × {{ i.presentation_name }}</strong>
+                        </span>
+                        <span class="font-semibold text-slate-800">{{ money(i.subtotal) }}</span>
                     </div>
+                </div>
+
+                <!-- Verificación de carga -->
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-slate-50 rounded-xl px-3 py-1.5">
+                    <span class="inline-flex items-center gap-1.5 font-semibold" :class="itemsCheckSummary(o).allOk ? 'text-emerald-700' : 'text-amber-700'">
+                        <ClipboardCheck class="h-3.5 w-3.5" />
+                        Verificación surtido/carga: {{ itemsCheckSummary(o).complete }} de {{ itemsCheckSummary(o).total }} productos completos
+                    </span>
+                    <span v-if="o.status === 'in_delivery'" class="font-bold text-indigo-700">En camino con chofer</span>
                 </div>
 
                 <!-- Acciones -->
                 <div class="flex flex-wrap justify-between items-center gap-2 pt-1">
-                    <button
-                        type="button"
-                        class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
-                        @click="openOrderRoute(o)"
-                    >
-                        <Navigation class="h-3.5 w-3.5" /> Ver Ubicación y Ruta
-                    </button>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button
+                            type="button"
+                            class="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100"
+                            @click="openOrderRoute(o)"
+                        >
+                            <Navigation class="h-3.5 w-3.5" /> Ver Ubicación y Ruta
+                        </button>
+                        <button
+                            type="button"
+                            class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            @click="ticketModalOrder = o"
+                        >
+                            <Printer class="h-3.5 w-3.5" /> Imprimir Hoja
+                        </button>
+                    </div>
 
                     <div class="flex flex-wrap justify-end gap-2">
                         <Link
@@ -354,6 +409,13 @@ const money = (v) =>
             :orders="routeModalMultiOrders"
             :warehouse="props.warehouse"
             @close="routeModalOpen = false"
+        />
+
+        <ThermalTicketModal
+            :open="Boolean(ticketModalOrder)"
+            type="order"
+            :data="ticketModalOrder"
+            @close="ticketModalOrder = null"
         />
     </AppLayout>
 </template>

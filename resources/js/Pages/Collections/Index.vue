@@ -1,18 +1,21 @@
 <script setup>
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
 import {
     CheckCircle2,
     CreditCard,
     DollarSign,
     Phone,
+    Printer,
     Receipt,
     Search,
+    Truck,
     Users,
     Wallet,
     X,
 } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
+import ThermalTicketModal from '../../Components/ThermalTicketModal.vue';
 import { echo } from '../../echo';
 
 const props = defineProps({
@@ -26,6 +29,7 @@ const props = defineProps({
 const search = ref(props.filters.search || '');
 const paymentStatus = ref(props.filters.payment_status || 'receivable');
 const customerId = ref(props.filters.customer_id || '');
+const receiptModalData = ref(null);
 let filterTimer = null;
 
 const applyFilters = () => {
@@ -49,8 +53,26 @@ const toggleDebtorFilter = (id) => {
     customerId.value = Number(customerId.value) === Number(id) ? '' : id;
 };
 
-// Modal Registrar Abono / Liquidar
+const selectedCustomerAccount = computed(() => {
+    if (!customerId.value) return null;
+    const customer = props.debtorCustomers.find((c) => Number(c.id) === Number(customerId.value));
+    const orders = props.orders || [];
+    const totalPurchased = orders.reduce((s, o) => s + Number(o.total_amount || 0), 0);
+    const totalPaid = orders.reduce((s, o) => s + Number(o.paid_amount || 0), 0);
+    return {
+        customer,
+        ordersCount: orders.length,
+        deliveredCount: orders.filter((o) => o.status === 'delivered').length,
+        totalPurchased,
+        totalPaid,
+        balance: customer ? customer.current_balance : orders.reduce((s, o) => s + Number(o.balance_due || 0), 0),
+    };
+});
+
+// Modal Registrar Abono / Liquidar con soporte Efectivo (cambio), Tarjeta y Transferencia
 const paymentModalOrder = ref(null);
+const cashTendered = ref(0);
+const bankOrCardType = ref('');
 const paymentForm = useForm({
     amount: 0,
     method: 'cash',
@@ -64,12 +86,75 @@ const openPaymentModal = (order) => {
     paymentForm.method = order.payment_terms === 'transfer' ? 'transfer' : 'cash';
     paymentForm.reference = '';
     paymentForm.notes = '';
+    cashTendered.value = order.balance_due;
+    bankOrCardType.value = '';
+};
+
+const cashChange = computed(() =>
+    paymentForm.method === 'cash'
+        ? Math.max(0, Number(cashTendered.value || 0) - Number(paymentForm.amount || 0))
+        : 0
+);
+
+const deliveryLabels = {
+    confirmed: 'Pendiente de surtir',
+    picking: 'En surtido en almacén',
+    ready_for_route: 'Listo para salir a ruta',
+    in_delivery: 'En camino / En ruta',
+    delivered: 'Ya Entregado',
+    cancelled: 'Cancelado',
+};
+
+const openPaymentReceipt = (order, payment) => {
+    receiptModalData.value = {
+        payment_id: payment.id,
+        folio: order.folio,
+        customer_name: order.customer_name,
+        delivery_label: order.status === 'delivered'
+            ? `Entregado (${order.delivered_at || ''}) a ${order.received_by_name || 'Cliente'}`
+            : (deliveryLabels[order.status] || order.status),
+        method: payment.method,
+        reference: payment.reference,
+        notes: payment.notes,
+        paid_at: payment.paid_at,
+        amount: payment.amount,
+        total_amount: order.total_amount,
+        paid_amount: order.paid_amount,
+        balance_due: order.balance_due,
+    };
 };
 
 const submitPayment = () => {
-    paymentForm.post(`/orders/${paymentModalOrder.value.id}/payments`, {
+    const order = paymentModalOrder.value;
+    if (!order) return;
+
+    const amountPaid = Number(paymentForm.amount || 0);
+    const methodUsed = paymentForm.method;
+    const extraDetail = bankOrCardType.value ? `${bankOrCardType.value}` : '';
+    const refFinal = [extraDetail, paymentForm.reference].filter(Boolean).join(' • ');
+
+    paymentForm.reference = refFinal;
+    paymentForm.post(`/orders/${order.id}/payments`, {
         preserveScroll: true,
         onSuccess: () => {
+            const newPaid = Number(order.paid_amount || 0) + amountPaid;
+            const newBalance = Math.max(0, Number(order.total_amount || 0) - newPaid);
+            receiptModalData.value = {
+                payment_id: 'REC-' + Date.now().toString().slice(-5),
+                folio: order.folio,
+                customer_name: order.customer_name,
+                delivery_label: order.status === 'delivered'
+                    ? `Entregado (${order.delivered_at || ''})`
+                    : (deliveryLabels[order.status] || order.status),
+                method: methodUsed,
+                reference: refFinal,
+                notes: paymentForm.notes || 'Abono registrado',
+                paid_at: new Date().toLocaleString('es-MX'),
+                amount: amountPaid,
+                total_amount: order.total_amount,
+                paid_amount: newPaid,
+                balance_due: newBalance,
+            };
             paymentModalOrder.value = null;
         },
     });
@@ -99,6 +184,14 @@ const payStatusMap = {
     paid: { label: 'Pagado', cls: 'bg-emerald-50 text-emerald-700' },
 };
 
+const deliveryStatusBadge = {
+    confirmed: { label: 'Por Surtir', cls: 'bg-slate-100 text-slate-700' },
+    picking: { label: 'Surtiendo', cls: 'bg-amber-100 text-amber-800' },
+    ready_for_route: { label: 'Listo Ruta', cls: 'bg-sky-100 text-sky-800' },
+    in_delivery: { label: 'En Ruta', cls: 'bg-indigo-100 text-indigo-800' },
+    delivered: { label: 'Entregado', cls: 'bg-emerald-100 text-emerald-800' },
+};
+
 const methodLabels = {
     cash: 'Efectivo',
     transfer: 'Transferencia',
@@ -115,8 +208,8 @@ const money = (v) =>
     <AppLayout>
         <template #header>
             <div>
-                <h1 class="text-lg font-bold text-slate-900">Cobranza, Abonos y Cartera por Cobrar</h1>
-                <p class="text-xs text-slate-500">Control independiente de cuentas por cobrar, saldos de clientes, abonos parciales y bitácora de cobros</p>
+                <h1 class="text-lg font-bold text-slate-900">Cobranza, Estado de Cuenta y Recibos</h1>
+                <p class="text-xs text-slate-500">Historial de adeudo por cliente, verificación de entrega, cobro en efectivo/tarjeta/transferencia e impresión de recibos</p>
             </div>
         </template>
 
@@ -177,8 +270,28 @@ const money = (v) =>
                 class="inline-flex items-center gap-1 rounded-xl bg-violet-50 border border-violet-200 px-3 py-2 text-xs font-semibold text-violet-700"
                 @click="customerId = ''"
             >
-                <X class="h-3.5 w-3.5" /> Quitar filtro de cliente
+                <X class="h-3.5 w-3.5" /> Ver todos los clientes
             </button>
+        </section>
+
+        <!-- Resumen de Estado de Cuenta cuando se selecciona un cliente -->
+        <section v-if="selectedCustomerAccount?.customer" class="rounded-2xl border border-violet-200 bg-violet-50/60 p-4 grid gap-3 sm:grid-cols-4 text-xs">
+            <div>
+                <p class="font-bold text-slate-900 text-sm">{{ selectedCustomerAccount.customer.name }}</p>
+                <p class="text-slate-600">{{ selectedCustomerAccount.customer.zone_name }} • {{ selectedCustomerAccount.customer.contact_name }}</p>
+            </div>
+            <div>
+                <p class="text-slate-500">Pedidos en filtro / Ya entregados</p>
+                <p class="font-bold text-slate-900">{{ selectedCustomerAccount.ordersCount }} pedidos ({{ selectedCustomerAccount.deliveredCount }} entregados)</p>
+            </div>
+            <div>
+                <p class="text-slate-500">Límite de Crédito</p>
+                <p class="font-bold text-slate-900">{{ money(selectedCustomerAccount.customer.credit_limit) }}</p>
+            </div>
+            <div class="sm:text-right">
+                <p class="text-slate-500">Adeudo Total Actual</p>
+                <p class="text-base font-bold text-rose-600">{{ money(selectedCustomerAccount.balance) }}</p>
+            </div>
         </section>
 
         <div class="grid gap-5 lg:grid-cols-12 items-start">
@@ -189,7 +302,7 @@ const money = (v) =>
                         <Users class="h-4 w-4 text-rose-600" />
                         Clientes con Saldo Pendiente ({{ props.debtorCustomers.length }})
                     </h2>
-                    <p class="text-[11px] text-slate-500">Haz clic en un cliente para ver y cobrar sus pedidos.</p>
+                    <p class="text-[11px] text-slate-500">Clic para ver su historial, si ya se entregó y cobrar.</p>
 
                     <div v-if="props.debtorCustomers.length" class="space-y-2 max-h-72 overflow-y-auto pr-1">
                         <button
@@ -247,8 +360,13 @@ const money = (v) =>
                                 <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold" :class="payStatusMap[o.payment_status]?.cls">
                                     {{ payStatusMap[o.payment_status]?.label || o.payment_status }}
                                 </span>
-                                <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 uppercase">
-                                    {{ o.payment_terms }}
+                                <!-- Indicador claro de si el pedido ya fue entregado -->
+                                <span
+                                    class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold"
+                                    :class="deliveryStatusBadge[o.status]?.cls || 'bg-slate-100 text-slate-700'"
+                                >
+                                    <Truck class="h-3 w-3" />
+                                    {{ o.status === 'delivered' ? `Entregado (${o.delivered_at})` : (deliveryStatusBadge[o.status]?.label || o.status) }}
                                 </span>
                             </div>
                             <p class="font-bold text-slate-900">
@@ -256,6 +374,7 @@ const money = (v) =>
                             </p>
                             <p class="text-xs text-slate-500">
                                 Pedido: {{ o.ordered_at }}
+                                <span v-if="o.received_by_name"> • Recibió: <strong>{{ o.received_by_name }}</strong></span>
                                 <span v-if="o.customer_phone"> • Tel: {{ o.customer_phone }}</span>
                             </p>
                         </div>
@@ -269,12 +388,21 @@ const money = (v) =>
                         </div>
                     </div>
 
-                    <!-- Historial de abonos de este pedido -->
-                    <div v-if="o.payments.length" class="rounded-xl bg-slate-50 p-3 text-xs space-y-1 border border-slate-200/70">
-                        <p class="font-semibold text-slate-700">Abonos aplicados a este pedido:</p>
-                        <div v-for="p in o.payments" :key="p.id" class="flex justify-between text-slate-600">
+                    <!-- Historial de abonos de este pedido + botón imprimir recibo -->
+                    <div v-if="o.payments.length" class="rounded-xl bg-slate-50 p-3 text-xs space-y-1.5 border border-slate-200/70">
+                        <p class="font-semibold text-slate-700">Abonos aplicados:</p>
+                        <div v-for="p in o.payments" :key="p.id" class="flex flex-wrap items-center justify-between gap-2 text-slate-600">
                             <span>{{ p.paid_at }} • {{ methodLabels[p.method] || p.method }} {{ p.reference ? `(${p.reference})` : '' }} {{ p.notes ? `— ${p.notes}` : '' }}</span>
-                            <strong class="text-emerald-700">{{ money(p.amount) }}</strong>
+                            <div class="flex items-center gap-2">
+                                <strong class="text-emerald-700">{{ money(p.amount) }}</strong>
+                                <button
+                                    type="button"
+                                    class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                                    @click="openPaymentReceipt(o, p)"
+                                >
+                                    <Printer class="h-3 w-3" /> Recibo
+                                </button>
+                            </div>
                         </div>
                     </div>
 
@@ -295,7 +423,7 @@ const money = (v) =>
             </section>
         </div>
 
-        <!-- Modal Registrar Abono -->
+        <!-- Modal Registrar Abono con Efectivo/Tarjeta/Transferencia + Impresión automática de recibo -->
         <div v-if="paymentModalOrder" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
             <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
                 <div class="flex items-center justify-between">
@@ -306,36 +434,89 @@ const money = (v) =>
                 </div>
 
                 <form class="space-y-3" @submit.prevent="submitPayment">
-                    <div class="rounded-xl bg-slate-50 px-3 py-2 text-xs flex justify-between">
-                        <span class="font-semibold text-slate-700">{{ paymentModalOrder.customer_name }}</span>
-                        <span>Saldo: <strong class="text-rose-600">{{ money(paymentModalOrder.balance_due) }}</strong></span>
+                    <div class="rounded-xl bg-slate-50 px-3 py-2 text-xs space-y-0.5">
+                        <div class="flex justify-between">
+                            <span class="font-semibold text-slate-700">{{ paymentModalOrder.customer_name }}</span>
+                            <span>Saldo: <strong class="text-rose-600">{{ money(paymentModalOrder.balance_due) }}</strong></span>
+                        </div>
+                        <p class="text-[11px] text-slate-500">
+                            Estatus entrega: <strong>{{ deliveryLabels[paymentModalOrder.status] || paymentModalOrder.status }}</strong>
+                        </p>
                     </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-slate-700 mb-1">Monto a abonar ($) *</label>
-                        <input v-model.number="paymentForm.amount" type="number" step="0.01" min="0.01" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold" />
+
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Monto a abonar ($) *</label>
+                            <input v-model.number="paymentForm.amount" type="number" step="0.01" min="0.01" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold" />
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">Método de pago</label>
+                            <select v-model="paymentForm.method" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white">
+                                <option value="cash">Efectivo</option>
+                                <option value="transfer">Transferencia</option>
+                                <option value="card">Tarjeta (Terminal)</option>
+                            </select>
+                        </div>
                     </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-slate-700 mb-1">Método de pago</label>
-                        <select v-model="paymentForm.method" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs bg-white">
-                            <option value="cash">Efectivo</option>
-                            <option value="transfer">Transferencia</option>
-                            <option value="card">Tarjeta</option>
-                        </select>
+
+                    <!-- Efectivo: cálculo de cambio -->
+                    <div v-if="paymentForm.method === 'cash'" class="rounded-xl bg-emerald-50 border border-emerald-200 p-3 grid grid-cols-2 gap-2 text-xs">
+                        <div>
+                            <label class="block text-[11px] font-semibold text-emerald-900 mb-1">Efectivo recibido ($)</label>
+                            <input v-model.number="cashTendered" type="number" step="0.01" min="0" class="w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 font-bold" />
+                        </div>
+                        <div class="flex flex-col justify-center text-right">
+                            <span class="text-[11px] text-emerald-800">Cambio a entregar</span>
+                            <strong class="text-base text-emerald-900">{{ money(cashChange) }}</strong>
+                        </div>
                     </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-slate-700 mb-1">Referencia / Folio transferencia</label>
-                        <input v-model="paymentForm.reference" type="text" placeholder="Opcional" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+
+                    <!-- Transferencia o Tarjeta -->
+                    <div v-else class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">
+                                {{ paymentForm.method === 'card' ? 'Tipo (Débito / Crédito)' : 'Banco emisor' }}
+                            </label>
+                            <input
+                                v-model="bankOrCardType"
+                                type="text"
+                                :placeholder="paymentForm.method === 'card' ? 'Débito / Crédito' : 'BBVA, Santander...'"
+                                class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                            />
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1">
+                                {{ paymentForm.method === 'card' ? 'Autorización / Últ. 4' : 'Clave / Folio rastreo' }}
+                            </label>
+                            <input
+                                v-model="paymentForm.reference"
+                                type="text"
+                                :placeholder="paymentForm.method === 'card' ? 'Aut. 123456' : 'SPEI / Folio'"
+                                class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                            />
+                        </div>
                     </div>
+
                     <div>
                         <label class="block text-xs font-semibold text-slate-700 mb-1">Notas</label>
-                        <input v-model="paymentForm.notes" type="text" placeholder="Ej. Cobrado en visita de ruta" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                        <input v-model="paymentForm.notes" type="text" placeholder="Ej. Cobrado en ruta / sucursal" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
                     </div>
+
                     <div class="flex justify-end gap-2 pt-2">
                         <button type="button" class="rounded-xl border border-slate-300 px-4 py-2 text-xs" @click="paymentModalOrder = null">Cancelar</button>
-                        <button type="submit" :disabled="paymentForm.processing" class="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700">Guardar Pago</button>
+                        <button type="submit" :disabled="paymentForm.processing" class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700">
+                            <Printer class="h-3.5 w-3.5" /> Guardar y Ver Recibo
+                        </button>
                     </div>
                 </form>
             </div>
         </div>
+
+        <ThermalTicketModal
+            :open="Boolean(receiptModalData)"
+            type="payment"
+            :data="receiptModalData"
+            @close="receiptModalData = null"
+        />
     </AppLayout>
 </template>

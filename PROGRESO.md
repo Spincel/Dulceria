@@ -55,7 +55,7 @@ Sistema web moderno (**Laravel 13 + Vue 3 + Inertia.js + Tailwind CSS v4 + PWA O
 - [x] **Mapa Comercial de Cobertura y Calor de Ventas (`/coverage-map`, `CoverageMapController`, `CoverageHeatmap.vue`)**: visualización de todas las tiendas, capas intercambiables de *Calor de Ventas ($)*, *Cobertura de Clientes* y *Demanda por Producto*, más ranking automático por zona y productos más vendidos en cada lugar.
 - [x] Filtros reactivos automáticos sin botones redundantes de *Buscar* / *Filtrar* / *Refrescar* en `Productos`, `Clientes`, `Existencias`, `Surtido` y `App Vendedor`.
 - [x] Mapa de ubicación y trazado de ruta (`OrderRouteMapModal.vue`) en Almacén (`/warehouse/fulfillment`), Vendedor (`/zona`) y Pedidos (`/orders`) con origen Almacén o GPS actual, distancia/ruta por calles (OSRM) y apertura directa en Google Maps / Waze.
-- [x] Separación de módulos operativos: **Pedidos y Entregas (`/orders`)** enfocado en logística/firma digital/rutas, y **Cobranza y Saldos (`/collections`)** independiente para cartera por cobrar, abonos y bitácora diaria de cobros.
+- [x] Separación de módulos operativos: **Pedidos y Entregas (`/orders`)** enfocado en logística/firma digital/rutas, **Modo Tablet con auto-impresión de comandas** y checklist físico de carga a unidad, y **Cobranza y Saldos (`/collections`)** con indicador de entrega, cobro en efectivo/tarjeta/transferencia e impresión de recibos térmicos (`ThermalTicketModal.vue`, 58mm/80mm/Carta).
 
 ### Pendiente (Siguientes Etapas)
 - **Etapa 3:** POS Matriz y Sucursales (lector USB, cortes X/Z, tickets térmicos).
