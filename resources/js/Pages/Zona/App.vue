@@ -257,17 +257,21 @@ onMounted(async () => {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    if (navigator.onLine && props.products?.length) {
-        await saveBootstrapSnapshot({
-            synced_at: new Date().toISOString(),
-            warehouse_id: props.warehouseId,
-            warehouse_name: props.warehouseName,
-            zones: props.zones,
-            products: props.products,
-            customers: props.customers,
-        });
+    try {
+        if (navigator.onLine && props.products?.length) {
+            await saveBootstrapSnapshot({
+                synced_at: new Date().toISOString(),
+                warehouse_id: props.warehouseId,
+                warehouse_name: props.warehouseName,
+                zones: props.zones,
+                products: props.products,
+                customers: props.customers,
+            });
+        }
+        await refreshLocalCache();
+    } catch {
+        // Si IndexedDB no está disponible o bloqueado, conservar props en memoria
     }
-    await refreshLocalCache();
 
     try {
         echoChannel = echo.channel('warehouse.fulfillment');
@@ -314,7 +318,7 @@ const filteredCustomers = computed(() => {
         }
         if (!q) return true;
         return (
-            c.name.toLowerCase().includes(q) ||
+            (c.name || '').toLowerCase().includes(q) ||
             (c.contact_name || '').toLowerCase().includes(q) ||
             (c.address || '').toLowerCase().includes(q) ||
             (c.phone || '').includes(q) ||
@@ -694,7 +698,7 @@ const statusLabels = {
                     </div>
 
                     <!-- Info del cliente seleccionado -->
-                    <div v-else class="space-y-2">
+                    <div v-else-if="selectedCustomer" class="space-y-2">
                         <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-[11px] text-slate-600">
                             <div class="space-y-0.5">
                                 <p class="font-bold text-slate-900 text-xs">

@@ -30,25 +30,28 @@ export async function getPendingSyncCount() {
     return orders + payments;
 }
 
+const toPlain = (data) => JSON.parse(JSON.stringify(data));
+
 export async function saveBootstrapSnapshot(payload) {
+    const clean = toPlain(payload);
     await offlineDb.transaction('rw', offlineDb.products, offlineDb.customers, offlineDb.zones, offlineDb.syncMeta, async () => {
-        if (Array.isArray(payload.products)) {
+        if (Array.isArray(clean.products)) {
             await offlineDb.products.clear();
-            await offlineDb.products.bulkPut(payload.products);
+            await offlineDb.products.bulkPut(clean.products);
         }
-        if (Array.isArray(payload.customers)) {
+        if (Array.isArray(clean.customers)) {
             await offlineDb.customers.clear();
-            await offlineDb.customers.bulkPut(payload.customers);
+            await offlineDb.customers.bulkPut(clean.customers);
         }
-        if (Array.isArray(payload.zones)) {
+        if (Array.isArray(clean.zones)) {
             await offlineDb.zones.clear();
-            await offlineDb.zones.bulkPut(payload.zones);
+            await offlineDb.zones.bulkPut(clean.zones);
         }
         await offlineDb.syncMeta.put({
             key: 'last_bootstrap',
-            value: payload.synced_at || new Date().toISOString(),
-            warehouse_id: payload.warehouse_id || null,
-            warehouse_name: payload.warehouse_name || 'Almacén General',
+            value: clean.synced_at || new Date().toISOString(),
+            warehouse_id: clean.warehouse_id || null,
+            warehouse_name: clean.warehouse_name || 'Almacén General',
         });
     });
 }
@@ -76,7 +79,7 @@ export async function loadOfflineSnapshot() {
 
 export async function queueOfflineOrder(orderPayload) {
     const record = {
-        ...orderPayload,
+        ...toPlain(orderPayload),
         sync_status: 'pending',
         error_message: null,
         created_at: new Date().toISOString(),
@@ -88,7 +91,7 @@ export async function queueOfflineOrder(orderPayload) {
 
 export async function queueOfflinePayment(paymentPayload) {
     const record = {
-        ...paymentPayload,
+        ...toPlain(paymentPayload),
         sync_status: 'pending',
         error_message: null,
         created_at: new Date().toISOString(),
