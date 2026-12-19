@@ -106,6 +106,81 @@ const salesModalOpen = ref(false); // F8
 const catalogModalOpen = ref(false); // F9
 const cutsModalOpen = ref(false);
 const cutModalOpen = ref(false); // F10
+const paymentModalOpen = ref(false); // F12 Modal de Cobro
+const cashInputRef = ref(null);
+const ticketPrinterError = ref('');
+
+// Tarjeta discreta de última venta (solo folio, total y cambio; se oculta sola en 40s por seguridad)
+const LAST_SALE_TTL_SECONDS = 40;
+const lastSaleCard = ref(null); // { folio, total, change, secondsLeft }
+let lastSaleTimer = null;
+
+const showLastSaleBriefly = (sale) => {
+    if (lastSaleTimer) clearInterval(lastSaleTimer);
+    lastSaleCard.value = {
+        folio: sale.folio,
+        total: Number(sale.total_amount || 0),
+        change: Number(sale.change_amount || 0),
+        secondsLeft: LAST_SALE_TTL_SECONDS,
+    };
+    lastSaleTimer = setInterval(() => {
+        if (!lastSaleCard.value) {
+            clearInterval(lastSaleTimer);
+            lastSaleTimer = null;
+            return;
+        }
+        lastSaleCard.value.secondsLeft -= 1;
+        if (lastSaleCard.value.secondsLeft <= 0) {
+            lastSaleCard.value = null;
+            clearInterval(lastSaleTimer);
+            lastSaleTimer = null;
+        }
+    }, 1000);
+};
+
+const dismissLastSaleCard = () => {
+    if (lastSaleTimer) clearInterval(lastSaleTimer);
+    lastSaleTimer = null;
+    lastSaleCard.value = null;
+};
+
+const openPaymentModal = () => {
+    if (!cart.value.length || !effectiveActiveSession.value) return;
+    closeAllFunctionModals();
+    paymentMethod.value = 'cash';
+    tenderedAmount.value = '';
+    cardAmount.value = 0;
+    transferAmount.value = 0;
+    authCode.value = '';
+    cardLast4.value = '';
+    bankName.value = '';
+    transferReference.value = '';
+    transferVerified.value = false;
+    paymentModalOpen.value = true;
+    nextTick(() => {
+        cashInputRef.value?.focus();
+        cashInputRef.value?.select?.();
+    });
+};
+
+const paymentShortfall = computed(() => {
+    if (paymentMethod.value === 'cash') {
+        const val = Number(tenderedAmount.value || 0);
+        return val > 0 ? Math.max(0, cartTotal.value - val) : cartTotal.value;
+    }
+    if (paymentMethod.value === 'mixed') {
+        const totalPaid = Number(tenderedAmount.value || 0) + Number(cardAmount.value || 0) + Number(transferAmount.value || 0);
+        return Math.max(0, cartTotal.value - totalPaid);
+    }
+    return 0;
+});
+
+const canConfirmPayment = computed(() => {
+    if (!cart.value.length || saleForm.processing) return false;
+    if (paymentMethod.value === 'cash') return Number(tenderedAmount.value || 0) >= cartTotal.value;
+    if (paymentMethod.value === 'mixed') return paymentShortfall.value <= 0.009;
+    return true;
+});
 const logoutConfirmOpen = ref(false);
 const isFullscreen = ref(false);
 
@@ -717,6 +792,7 @@ const closeAllFunctionModals = () => {
     catalogModalOpen.value = false;
     cutsModalOpen.value = false;
     cutModalOpen.value = false;
+    paymentModalOpen.value = false;
 };
 
 // --------- Apertura / Cierre de Turno ---------
@@ -954,8 +1030,10 @@ const submitSale = async () => {
             offlineSession.value.expected_cash_amount += cashNet;
         }
 
-        statusBanner.value = `Venta ${localFolio} guardada OFFLINE • Cajón: ${cashNet > 0 ? 'ABRIR' : 'No abrir'}`;
         resetCartAndPayment();
+        paymentModalOpen.value = false;
+        showLastSaleBriefly(localSale);
+        ticketPrinterError.value = '';
         await dispatchTicketAndDrawer(localSale, {
             onBrowserFallback: (sale) => {
                 ticketSale.value = sale;
@@ -993,9 +1071,11 @@ const submitSale = async () => {
         preserveScroll: true,
         onSuccess: async () => {
             resetCartAndPayment();
+            paymentModalOpen.value = false;
             const latest = props.recentSales?.[0];
             if (latest) {
-                statusBanner.value = `Venta ${latest.folio} cobrada • Cambio: ${money(latest.change_amount)} • Cajón: ${latest.should_open_drawer ? 'ABRIR' : 'No abrir'}`;
+                showLastSaleBriefly(latest);
+                ticketPrinterError.value = '';
                 await dispatchTicketAndDrawer(latest, {
                     onBrowserFallback: (sale) => {
                         ticketSale.value = sale;
@@ -1018,6 +1098,9 @@ const handleHotkeys = (e) => {
         }
         return;
     }
+
+    // Mientras el ticket esté abierto, ThermalTicketModal maneja Enter/P/Esc
+    if (ticketSale.value) return;
 
     if (e.key === 'Escape') {
         closeAllFunctionModals();
@@ -1058,7 +1141,11 @@ const handleHotkeys = (e) => {
         openCutModal();
     } else if (e.key === 'F12') {
         e.preventDefault();
-        if (cart.value.length && !saleForm.processing) submitSale();
+        if (paymentModalOpen.value) {
+            if (canConfirmPayment.value) submitSale();
+        } else if (cart.value.length) {
+            openPaymentModal();
+        }
     } else if (e.key === 'ArrowDown' && document.activeElement?.tagName !== 'INPUT' && cart.value.length) {
         e.preventDefault();
         selectedRowIdx.value = Math.min(cart.value.length - 1, selectedRowIdx.value + 1);
@@ -1101,6 +1188,7 @@ onUnmounted(() => {
     document.removeEventListener('fullscreenchange', handleFullscreenChange);
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (clockTimer) clearInterval(clockTimer);
+    if (lastSaleTimer) clearInterval(lastSaleTimer);
 });
 
 const money = (v) =>
@@ -1589,9 +1677,9 @@ const functionTiles = computed(() => [
                 </div>
             </section>
 
-            <!-- COLUMNA DERECHA (32%): TOTAL GIGANTE Y COBRO -->
-            <aside class="shrink-0 w-full lg:w-[390px] bg-slate-50 flex flex-col justify-between p-4 gap-3 overflow-y-auto">
-                <div class="space-y-3">
+            <!-- COLUMNA DERECHA (32%): RESUMEN LIMPIO, ÚLTIMA VENTA DISCRETA Y BOTÓN COBRAR -->
+            <aside class="shrink-0 w-full lg:w-[370px] bg-slate-50 flex flex-col justify-between p-4 gap-4 overflow-y-auto">
+                <div class="space-y-4">
                     <!-- Cliente y tarifa -->
                     <div class="grid grid-cols-2 gap-2 text-xs">
                         <select v-model="customerId" class="rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-medium" @change="onCustomerChange">
@@ -1606,120 +1694,58 @@ const functionTiles = computed(() => [
                     </div>
 
                     <!-- TOTAL GIGANTE -->
-                    <div class="rounded-2xl bg-slate-950 text-white p-4 shadow-lg">
+                    <div class="rounded-2xl bg-slate-950 text-white p-5 shadow-lg">
                         <div class="flex items-center justify-between text-[11px] text-slate-400">
                             <span class="uppercase tracking-wider font-semibold">Total a cobrar</span>
                             <span>{{ cartUnitsCount }} art. • {{ cart.length }} lín.</span>
                         </div>
-                        <p class="text-4xl font-extrabold font-mono text-emerald-400 tracking-tight mt-1 text-right">
+                        <p class="text-5xl font-extrabold font-mono text-emerald-400 tracking-tight mt-2 text-right">
                             {{ money(cartTotal) }}
                         </p>
                     </div>
 
-                    <!-- Métodos de cobro -->
-                    <div class="grid grid-cols-4 gap-1.5 text-xs">
-                        <button
-                            v-for="m in [
-                                { id: 'cash', label: 'Efectivo' },
-                                { id: 'card', label: 'Tarjeta' },
-                                { id: 'transfer', label: 'Transf.' },
-                                { id: 'mixed', label: 'Mixto' },
-                            ]"
-                            :key="m.id"
-                            type="button"
-                            class="rounded-xl py-2.5 font-bold border transition"
-                            :class="paymentMethod === m.id ? 'bg-violet-600 text-white border-violet-600 shadow' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'"
-                            @click="paymentMethod = m.id; if (m.id === 'cash') tenderedAmount = cartTotal"
-                        >
-                            {{ m.label }}
-                        </button>
-                    </div>
-
-                    <!-- Efectivo -->
-                    <div v-if="paymentMethod === 'cash'" class="rounded-2xl bg-white border border-emerald-200 p-3 space-y-2.5">
-                        <div class="flex flex-wrap gap-1">
-                            <button
-                                type="button"
-                                class="rounded-lg bg-emerald-100 hover:bg-emerald-200 px-2 py-1 text-[11px] font-bold text-emerald-900"
-                                @click="tenderedAmount = Number(cartTotal.toFixed(2))"
-                            >
-                                Exacto
-                            </button>
-                            <button
-                                v-for="bill in quickBills"
-                                :key="bill"
-                                type="button"
-                                class="rounded-lg bg-slate-100 hover:bg-slate-200 px-2 py-1 text-[11px] font-bold text-slate-800"
-                                @click="tenderedAmount = bill"
-                            >
-                                ${{ bill }}
+                    <!-- Tarjeta discreta temporal de ÚLTIMA VENTA (solo folio, total y cambio; se oculta en 40s) -->
+                    <div
+                        v-if="lastSaleCard"
+                        class="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm space-y-2"
+                    >
+                        <div class="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            <span>Última venta • {{ lastSaleCard.folio }}</span>
+                            <button type="button" class="text-slate-400 hover:text-slate-700" title="Ocultar ahora" @click="dismissLastSaleCard">
+                                <X class="h-3.5 w-3.5" />
                             </button>
                         </div>
-                        <div class="grid grid-cols-2 gap-2 items-center">
+                        <div class="flex items-center justify-between text-xs">
                             <div>
-                                <label class="block text-[10px] font-bold uppercase text-slate-500">Recibido</label>
-                                <input v-model.number="tenderedAmount" type="number" step="0.01" min="0" class="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-lg font-extrabold font-mono" />
+                                <span class="text-slate-500 block text-[10px]">Total</span>
+                                <strong class="font-mono text-sm text-slate-900">{{ money(lastSaleCard.total) }}</strong>
                             </div>
-                            <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-2 text-right">
-                                <span class="block text-[10px] font-bold uppercase text-emerald-700">Cambio</span>
-                                <strong class="text-xl font-extrabold font-mono text-emerald-900">{{ money(changeAmount) }}</strong>
+                            <div class="text-right">
+                                <span class="text-emerald-700 block text-[10px] font-semibold">Cambio</span>
+                                <strong class="font-mono text-base text-emerald-700">{{ money(lastSaleCard.change) }}</strong>
                             </div>
                         </div>
-                    </div>
-
-                    <!-- Mixto -->
-                    <div v-else-if="paymentMethod === 'mixed'" class="grid grid-cols-3 gap-2 rounded-2xl bg-white border border-slate-200 p-3 text-xs">
-                        <div>
-                            <label class="block text-[10px] font-bold text-slate-500 mb-1">Efectivo</label>
-                            <input v-model.number="tenderedAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold font-mono" />
+                        <div class="h-1 w-full rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                                class="h-full bg-emerald-500 transition-all duration-1000 ease-linear"
+                                :style="{ width: `${Math.max(0, (lastSaleCard.secondsLeft / LAST_SALE_TTL_SECONDS) * 100)}%` }"
+                            />
                         </div>
-                        <div>
-                            <label class="block text-[10px] font-bold text-slate-500 mb-1">Tarjeta</label>
-                            <input v-model.number="cardAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold font-mono" />
-                        </div>
-                        <div>
-                            <label class="block text-[10px] font-bold text-slate-500 mb-1">Transf.</label>
-                            <input v-model.number="transferAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold font-mono" />
-                        </div>
-                    </div>
-
-                    <!-- Tarjeta -->
-                    <div v-if="paymentMethod === 'card' || paymentMethod === 'mixed'" class="grid grid-cols-2 gap-2 rounded-2xl bg-sky-50 border border-sky-200 p-2.5 text-xs">
-                        <input v-model="authCode" type="text" placeholder="No. Autorización" class="rounded-lg border border-sky-300 bg-white px-2.5 py-1.5" />
-                        <input v-model="cardLast4" type="text" maxlength="4" placeholder="Últimos 4 dígitos" class="rounded-lg border border-sky-300 bg-white px-2.5 py-1.5" />
-                    </div>
-
-                    <!-- Transferencia -->
-                    <div v-if="paymentMethod === 'transfer' || paymentMethod === 'mixed'" class="space-y-2 rounded-2xl bg-amber-50 border border-amber-200 p-2.5 text-xs">
-                        <div class="grid grid-cols-2 gap-2">
-                            <input v-model="bankName" type="text" placeholder="Banco emisor" class="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5" />
-                            <input v-model="transferReference" type="text" placeholder="Folio / Rastreo" class="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5" />
-                        </div>
-                        <label class="flex items-center gap-2 text-[11px] font-semibold text-amber-900">
-                            <input v-model="transferVerified" type="checkbox" class="rounded border-amber-400 text-emerald-600" />
-                            Confirmada en banco
-                        </label>
                     </div>
                 </div>
 
-                <!-- Botón gigante COBRAR -->
-                <div class="space-y-2 pt-2 border-t border-slate-200">
-                    <div
-                        class="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-center"
-                        :class="willOpenDrawer ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'"
-                    >
-                        Cajón: {{ willOpenDrawer ? 'Se abrirá al cobrar' : 'NO se abre (tarjeta / transf.)' }}
-                    </div>
-
+                <!-- Botón gigante COBRAR (abre modal de pago predeterminado en Efectivo) -->
+                <div class="space-y-2 pt-3 border-t border-slate-200">
                     <button
                         type="button"
                         :disabled="!cart.length || saleForm.processing"
-                        class="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 py-4 text-base font-extrabold text-white shadow-lg shadow-emerald-600/25 transition active:scale-[0.99]"
-                        @click="submitSale"
+                        class="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 py-5 text-lg font-extrabold text-white shadow-lg shadow-emerald-600/25 transition active:scale-[0.99]"
+                        @click="openPaymentModal"
                     >
-                        <CreditCard class="h-5 w-5" />
-                        COBRAR (F12) • {{ money(cartTotal) }}
+                        <CreditCard class="h-6 w-6" />
+                        COBRAR (F12)
                     </button>
+                    <p v-if="!cart.length" class="text-[11px] text-center text-slate-400">Escanea o agrega un producto para cobrar</p>
                 </div>
             </aside>
         </main>
@@ -1757,7 +1783,7 @@ const functionTiles = computed(() => [
             <button type="button" class="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 shrink-0" @click="openCutModal">
                 <strong class="text-rose-300">F10</strong> Corte X/Z
             </button>
-            <button type="button" class="ml-auto rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-extrabold text-white shrink-0" :disabled="!cart.length" @click="submitSale">
+            <button type="button" class="ml-auto rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-extrabold text-white shrink-0" :disabled="!cart.length" @click="openPaymentModal">
                 <strong>F12</strong> Cobrar
             </button>
         </footer>
@@ -2115,7 +2141,171 @@ const functionTiles = computed(() => [
             </div>
         </div>
 
+        <!-- Modal de Cobro (F12) — Predeterminado en Efectivo -->
+        <div
+            v-if="paymentModalOpen"
+            class="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4"
+            @click.self="paymentModalOpen = false"
+        >
+            <form
+                class="w-full max-w-lg rounded-3xl bg-white shadow-2xl overflow-hidden"
+                @submit.prevent="canConfirmPayment && submitSale()"
+            >
+                <div class="bg-slate-950 text-white px-6 py-4 flex items-center justify-between">
+                    <div>
+                        <p class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Total a cobrar ({{ cartUnitsCount }} art.)</p>
+                        <p class="text-4xl font-extrabold font-mono text-emerald-400 leading-tight">{{ money(cartTotal) }}</p>
+                    </div>
+                    <button type="button" class="rounded-xl bg-white/10 hover:bg-white/20 p-2 text-slate-200" @click="paymentModalOpen = false">
+                        <X class="h-5 w-5" />
+                    </button>
+                </div>
+
+                <div class="p-5 space-y-4">
+                    <!-- Método de pago (predeterminado: Efectivo) -->
+                    <div class="grid grid-cols-4 gap-1.5 text-xs">
+                        <button
+                            v-for="m in [
+                                { id: 'cash', label: 'Efectivo' },
+                                { id: 'card', label: 'Tarjeta' },
+                                { id: 'transfer', label: 'Transf.' },
+                                { id: 'mixed', label: 'Mixto' },
+                            ]"
+                            :key="m.id"
+                            type="button"
+                            class="rounded-xl py-2.5 font-bold border transition"
+                            :class="paymentMethod === m.id ? 'bg-violet-600 text-white border-violet-600 shadow' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'"
+                            @click="paymentMethod = m.id; if (m.id === 'cash') nextTick(() => cashInputRef?.focus())"
+                        >
+                            {{ m.label }}
+                        </button>
+                    </div>
+
+                    <!-- Efectivo -->
+                    <div v-if="paymentMethod === 'cash'" class="space-y-3">
+                        <div class="flex flex-wrap gap-1.5">
+                            <button
+                                type="button"
+                                class="rounded-xl bg-emerald-100 hover:bg-emerald-200 px-3 py-1.5 text-xs font-bold text-emerald-900"
+                                @click="tenderedAmount = Number(cartTotal.toFixed(2))"
+                            >
+                                Exacto ({{ money(cartTotal) }})
+                            </button>
+                            <button
+                                v-for="bill in quickBills"
+                                :key="bill"
+                                type="button"
+                                class="rounded-xl bg-slate-100 hover:bg-slate-200 px-3 py-1.5 text-xs font-bold text-slate-800"
+                                @click="tenderedAmount = bill"
+                            >
+                                ${{ bill }}
+                            </button>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
+                            <div class="space-y-1">
+                                <label class="block text-xs font-bold text-slate-700">¿Con cuánto paga? ($)</label>
+                                <input
+                                    ref="cashInputRef"
+                                    v-model.number="tenderedAmount"
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    placeholder="0.00"
+                                    class="w-full rounded-2xl border-2 border-violet-400 focus:border-violet-600 px-4 py-3 text-2xl font-extrabold font-mono outline-none"
+                                />
+                            </div>
+                            <div
+                                class="rounded-2xl border-2 p-3 flex flex-col justify-center text-right"
+                                :class="paymentShortfall > 0 ? 'bg-rose-50 border-rose-300' : 'bg-emerald-50 border-emerald-300'"
+                            >
+                                <span
+                                    class="text-[11px] font-bold uppercase"
+                                    :class="paymentShortfall > 0 ? 'text-rose-700' : 'text-emerald-700'"
+                                >
+                                    {{ paymentShortfall > 0 ? 'Falta' : 'Cambio a entregar' }}
+                                </span>
+                                <strong
+                                    class="text-3xl font-extrabold font-mono"
+                                    :class="paymentShortfall > 0 ? 'text-rose-700' : 'text-emerald-900'"
+                                >
+                                    {{ paymentShortfall > 0 ? money(paymentShortfall) : money(changeAmount) }}
+                                </strong>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Mixto -->
+                    <div v-else-if="paymentMethod === 'mixed'" class="space-y-2.5">
+                        <div class="grid grid-cols-3 gap-2 text-xs">
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">Efectivo ($)</label>
+                                <input v-model.number="tenderedAmount" type="number" step="0.01" min="0" class="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-bold font-mono text-sm" />
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">Tarjeta ($)</label>
+                                <input v-model.number="cardAmount" type="number" step="0.01" min="0" class="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-bold font-mono text-sm" />
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-bold text-slate-600 mb-1">Transf. ($)</label>
+                                <input v-model.number="transferAmount" type="number" step="0.01" min="0" class="w-full rounded-xl border border-slate-300 px-2.5 py-2 font-bold font-mono text-sm" />
+                            </div>
+                        </div>
+                        <p class="text-xs font-bold text-right" :class="paymentShortfall > 0 ? 'text-rose-600' : 'text-emerald-700'">
+                            {{ paymentShortfall > 0 ? `Falta cubrir: ${money(paymentShortfall)}` : `Cambio: ${money(changeAmount)}` }}
+                        </p>
+                    </div>
+
+                    <!-- Tarjeta -->
+                    <div v-if="paymentMethod === 'card' || paymentMethod === 'mixed'" class="grid grid-cols-2 gap-2 rounded-2xl bg-sky-50 border border-sky-200 p-3 text-xs">
+                        <input v-model="authCode" type="text" placeholder="No. Autorización (terminal)" class="rounded-lg border border-sky-300 bg-white px-2.5 py-2" />
+                        <input v-model="cardLast4" type="text" maxlength="4" placeholder="Últimos 4 dígitos" class="rounded-lg border border-sky-300 bg-white px-2.5 py-2" />
+                    </div>
+
+                    <!-- Transferencia -->
+                    <div v-if="paymentMethod === 'transfer' || paymentMethod === 'mixed'" class="space-y-2 rounded-2xl bg-amber-50 border border-amber-200 p-3 text-xs">
+                        <div class="grid grid-cols-2 gap-2">
+                            <input v-model="bankName" type="text" placeholder="Banco emisor" class="rounded-lg border border-amber-300 bg-white px-2.5 py-2" />
+                            <input v-model="transferReference" type="text" placeholder="Folio / Clave rastreo" class="rounded-lg border border-amber-300 bg-white px-2.5 py-2" />
+                        </div>
+                        <label class="flex items-center gap-2 text-[11px] font-semibold text-amber-900">
+                            <input v-model="transferVerified" type="checkbox" class="rounded border-amber-400 text-emerald-600" />
+                            Transferencia ya confirmada en banco
+                        </label>
+                    </div>
+
+                    <div
+                        class="rounded-xl px-3 py-1.5 text-[11px] font-semibold text-center"
+                        :class="willOpenDrawer ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'"
+                    >
+                        Cajón de dinero: {{ willOpenDrawer ? 'Se abrirá al confirmar' : 'NO se abre (tarjeta / transferencia)' }}
+                    </div>
+
+                    <div class="flex gap-2 pt-1">
+                        <button type="button" class="rounded-2xl border border-slate-300 px-4 py-3 text-xs font-bold text-slate-700" @click="paymentModalOpen = false">
+                            Cancelar (Esc)
+                        </button>
+                        <button
+                            type="submit"
+                            :disabled="!canConfirmPayment"
+                            class="flex-1 inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 py-3.5 text-base font-extrabold text-white shadow-lg"
+                        >
+                            <Check class="h-5 w-5" />
+                            {{ isOnline ? 'CONFIRMAR COBRO (Enter)' : 'GUARDAR OFFLINE (Enter)' }}
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+
         <BarcodeScannerModal :open="scannerOpen" title="Escanear producto en Caja POS" @close="scannerOpen = false" @detected="handleScan" />
-        <ThermalTicketModal :open="Boolean(ticketSale)" type="pos_sale" :data="ticketSale" @close="ticketSale = null; focusScanner()" />
+        <ThermalTicketModal
+            :open="Boolean(ticketSale)"
+            type="pos_sale"
+            :data="ticketSale"
+            :auto-close-on-print="true"
+            :printer-error="ticketPrinterError"
+            @close="ticketSale = null; ticketPrinterError = ''; focusScanner()"
+        />
     </div>
 </template>

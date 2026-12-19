@@ -1,15 +1,18 @@
 <script setup>
-import { ref } from 'vue';
-import { Printer, X } from 'lucide-vue-next';
+import { onUnmounted, ref, watch } from 'vue';
+import { AlertTriangle, Printer, X } from 'lucide-vue-next';
 
 const props = defineProps({
     open: { type: Boolean, default: false },
     type: { type: String, default: 'order' }, // 'order' | 'payment' | 'pos_sale'
     data: { type: Object, default: null },
+    autoCloseOnPrint: { type: Boolean, default: false },
+    printerError: { type: String, default: '' },
 });
 
-const emit = defineEmits(['close']);
+const emit = defineEmits(['close', 'retry-print']);
 const paperWidth = ref('80mm'); // '58mm' | '80mm' | 'letter'
+const awaitingAfterPrint = ref(false);
 
 const money = (v) =>
     new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(v || 0));
@@ -21,9 +24,56 @@ const methodLabels = {
     mixed: 'Pago Mixto',
 };
 
+const handleAfterPrint = () => {
+    if (awaitingAfterPrint.value) {
+        awaitingAfterPrint.value = false;
+        if (props.autoCloseOnPrint) {
+            emit('close');
+        }
+    }
+};
+
 const printTicket = () => {
+    if (props.printerError) {
+        emit('retry-print');
+    }
+    awaitingAfterPrint.value = true;
     window.print();
 };
+
+const handleKey = (e) => {
+    if (!props.open) return;
+    if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        emit('close');
+    } else if (e.key === 'Enter' || e.key.toLowerCase() === 'p') {
+        if (document.activeElement?.tagName === 'SELECT') return;
+        e.preventDefault();
+        e.stopPropagation();
+        printTicket();
+    }
+};
+
+watch(
+    () => props.open,
+    (isOpen) => {
+        if (isOpen) {
+            window.addEventListener('afterprint', handleAfterPrint);
+            window.addEventListener('keydown', handleKey, true);
+        } else {
+            awaitingAfterPrint.value = false;
+            window.removeEventListener('afterprint', handleAfterPrint);
+            window.removeEventListener('keydown', handleKey, true);
+        }
+    },
+    { immediate: true }
+);
+
+onUnmounted(() => {
+    window.removeEventListener('afterprint', handleAfterPrint);
+    window.removeEventListener('keydown', handleKey, true);
+});
 </script>
 
 <template>
@@ -55,6 +105,15 @@ const printTicket = () => {
                         <X class="h-5 w-5" />
                     </button>
                 </div>
+            </div>
+
+            <!-- Aviso si no se detectó impresora (se mantiene abierto hasta imprimir o cerrar con Esc) -->
+            <div
+                v-if="props.printerError"
+                class="flex items-start gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-[11px] font-semibold text-amber-900 print:hidden"
+            >
+                <AlertTriangle class="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                <span>{{ props.printerError }}</span>
             </div>
 
             <!-- Área imprimible -->
@@ -165,6 +224,16 @@ const printTicket = () => {
                         <p class="text-center text-[10px] text-slate-600">¡Gracias por su compra en Dulcería ERP!</p>
                     </template>
                 </div>
+            </div>
+
+            <!-- Pie de atajos discretos -->
+            <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2 text-[11px] text-slate-600 print:hidden">
+                <span>
+                    <kbd class="rounded bg-white border border-slate-300 px-1.5 py-0.5 font-mono font-bold">Enter</kbd> / <kbd class="rounded bg-white border border-slate-300 px-1.5 py-0.5 font-mono font-bold">P</kbd> Imprimir
+                </span>
+                <span>
+                    <kbd class="rounded bg-white border border-slate-300 px-1.5 py-0.5 font-mono font-bold">Esc</kbd> Cerrar sin imprimir
+                </span>
             </div>
         </div>
     </div>
