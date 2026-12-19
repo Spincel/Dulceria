@@ -6,20 +6,35 @@ use App\Models\Customer;
 use App\Models\InventoryStock;
 use App\Models\Location;
 use App\Models\Product;
+use App\Models\User;
 use App\Models\Vehicle;
 use App\Models\ZoneOrder;
 use Database\Seeders\DulceriaInitialSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 class Etapa2ZoneOrdersTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+    }
+
+    private function actAsAdmin(): void
+    {
+        $admin = User::where('email', 'admin@dulceria.local')->firstOrFail();
+        $this->actingAs($admin);
+        Sanctum::actingAs($admin);
+    }
+
     public function test_etapa2_pages_and_bootstrap_api_render_successfully(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
 
         $this->get('/zona')->assertStatus(200);
         $this->get('/warehouse/fulfillment')->assertStatus(200);
@@ -36,6 +51,7 @@ class Etapa2ZoneOrdersTest extends TestCase
     public function test_offline_sync_is_idempotent_reserves_stock_and_fulfills_full_flow(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
 
         $almacen = Location::where('is_central_warehouse', true)->firstOrFail();
         $customer = Customer::where('price_tier', 'zone')->firstOrFail();
@@ -133,6 +149,7 @@ class Etapa2ZoneOrdersTest extends TestCase
     public function test_cancelling_order_releases_reserved_stock(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
 
         $almacen = Location::where('is_central_warehouse', true)->firstOrFail();
         $customer = Customer::firstOrFail();
@@ -162,6 +179,7 @@ class Etapa2ZoneOrdersTest extends TestCase
     public function test_customer_with_map_coordinates_and_cross_zone_order_flag(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
 
         $norte = \App\Models\Zone::where('code', 'ZN-NTE')->firstOrFail();
         $sur = \App\Models\Zone::where('code', 'ZN-SUR')->firstOrFail();

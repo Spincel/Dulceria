@@ -19,9 +19,20 @@ class Etapa1InventoryTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+    }
+
+    private function actAsAdmin(): void
+    {
+        $this->actingAs(User::where('email', 'admin@dulceria.local')->firstOrFail());
+    }
+
     public function test_etapa1_pages_render_successfully(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actingAs(User::where('email', 'admin@dulceria.local')->firstOrFail());
 
         $this->get('/')->assertStatus(200);
         $this->get('/products')->assertStatus(200);
@@ -38,6 +49,7 @@ class Etapa1InventoryTest extends TestCase
     public function test_categories_crud_and_barcode_lookup_and_csv_import(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actingAs(User::where('email', 'admin@dulceria.local')->firstOrFail());
         $almacen = Location::where('code', 'ALM-GEN')->firstOrFail();
 
         // Categoría
@@ -102,6 +114,7 @@ class Etapa1InventoryTest extends TestCase
     public function test_purchase_receipt_converts_cartons_to_base_units_and_updates_master_cost(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
 
         $almacen = Location::where('code', 'ALM-GEN')->firstOrFail();
         $product = Product::where('sku', 'DLR-MAZ-30')->with('presentations')->firstOrFail();
@@ -143,6 +156,7 @@ class Etapa1InventoryTest extends TestCase
     public function test_stock_transfer_flow_from_warehouse_to_branch(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
 
         $almacen = Location::where('code', 'ALM-GEN')->firstOrFail();
         $sucCentro = Location::where('code', 'SUC-CTR')->firstOrFail();
@@ -188,6 +202,7 @@ class Etapa1InventoryTest extends TestCase
     public function test_master_cost_update_updates_presentations_and_records_history(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
         $this->actingAs(User::firstOrFail());
 
         $product = Product::where('sku', 'DLR-MAZ-30')->with('presentations')->firstOrFail();
@@ -215,6 +230,7 @@ class Etapa1InventoryTest extends TestCase
     public function test_pricing_rules_save_and_bulk_apply_to_category_and_selected_products(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
 
         $product = Product::where('sku', 'DLR-MAZ-30')->with(['presentations', 'category'])->firstOrFail();
 
@@ -256,6 +272,7 @@ class Etapa1InventoryTest extends TestCase
     public function test_invoice_parser_matches_cfdi_xml_and_ocr_text_items(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
 
         $product = Product::where('sku', 'DLR-MAZ-30')->with('presentations')->firstOrFail();
         $carton = $product->presentations->where('conversion_factor', 20)->firstOrFail();
@@ -304,6 +321,7 @@ XML;
     public function test_backup_import_supports_sql_and_excel_files(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actAsAdmin();
 
         $sqlDump = <<<'SQL'
 INSERT INTO `Clientes` (`id`, `nombre`) VALUES (1, 'Tienda La Esquina');

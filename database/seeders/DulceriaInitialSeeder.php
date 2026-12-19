@@ -5,6 +5,7 @@ namespace Database\Seeders;
 use App\Models\Category;
 use App\Models\Customer;
 use App\Models\Location;
+use App\Models\PosTerminal;
 use App\Models\Product;
 use App\Models\Supplier;
 use App\Models\User;
@@ -19,7 +20,7 @@ class DulceriaInitialSeeder extends Seeder
 {
     public function run(InventoryService $inventoryService): void
     {
-        foreach (['admin', 'compras', 'almacen_jefe', 'surtidor', 'cajero', 'vendedor_zona', 'repartidor'] as $roleName) {
+        foreach (['admin', 'gerente_general', 'gerente_sucursal', 'estadisticas_pedidos', 'compras', 'almacen_jefe', 'surtidor', 'cajero', 'vendedor_zona', 'repartidor'] as $roleName) {
             Role::findOrCreate($roleName, 'web');
         }
 
@@ -61,7 +62,7 @@ class DulceriaInitialSeeder extends Seeder
             ]
         );
 
-        Location::updateOrCreate(
+        $sucNorte = Location::updateOrCreate(
             ['code' => 'SUC-NTE'],
             [
                 'name' => 'Sucursal Norte',
@@ -73,15 +74,62 @@ class DulceriaInitialSeeder extends Seeder
             ]
         );
 
+        foreach ([
+            ['location_id' => $matrizTienda->id, 'code' => 'MTZ-C1', 'name' => 'Caja 1 (Matriz)', 'device_type' => 'pc', 'is_backup' => false],
+            ['location_id' => $matrizTienda->id, 'code' => 'MTZ-MOV', 'name' => 'Caja Móvil Respaldo (Matriz)', 'device_type' => 'mobile', 'is_backup' => true],
+            ['location_id' => $sucCentro->id, 'code' => 'CTR-C1', 'name' => 'Caja 1 (Centro)', 'device_type' => 'pc', 'is_backup' => false],
+            ['location_id' => $sucCentro->id, 'code' => 'CTR-C2', 'name' => 'Caja 2 (Centro)', 'device_type' => 'pc', 'is_backup' => false],
+            ['location_id' => $sucCentro->id, 'code' => 'CTR-MOV', 'name' => 'Caja Móvil Respaldo (Centro)', 'device_type' => 'mobile', 'is_backup' => true],
+            ['location_id' => $sucNorte->id, 'code' => 'NTE-C1', 'name' => 'Caja 1 (Norte)', 'device_type' => 'pc', 'is_backup' => false],
+            ['location_id' => $sucNorte->id, 'code' => 'NTE-MOV', 'name' => 'Caja Móvil Respaldo (Norte)', 'device_type' => 'mobile', 'is_backup' => true],
+        ] as $termData) {
+            PosTerminal::updateOrCreate(['code' => $termData['code']], array_merge($termData, ['is_active' => true]));
+        }
+
         $admin = User::updateOrCreate(
             ['email' => 'admin@dulceria.local'],
             [
-                'name' => 'Administrador General',
+                'name' => 'Admin del Sistema',
                 'password' => Hash::make('dulceria123'),
                 'location_id' => $almacen->id,
+                'is_active' => true,
             ]
         );
+        if (! $admin->offline_pin_hash) {
+            $admin->setOfflinePin('1234');
+            $admin->save();
+        }
         $admin->syncRoles(['admin']);
+
+        $gerenteGeneral = User::updateOrCreate(
+            ['email' => 'gerente.general@dulceria.local'],
+            [
+                'name' => 'Gerente General (Matriz)',
+                'password' => Hash::make('dulceria123'),
+                'location_id' => $almacen->id,
+                'is_active' => true,
+            ]
+        );
+        if (! $gerenteGeneral->offline_pin_hash) {
+            $gerenteGeneral->setOfflinePin('1234');
+            $gerenteGeneral->save();
+        }
+        $gerenteGeneral->syncRoles(['gerente_general']);
+
+        $estadisticas = User::updateOrCreate(
+            ['email' => 'estadisticas@dulceria.local'],
+            [
+                'name' => 'Encargado Estadísticas y Pedidos',
+                'password' => Hash::make('dulceria123'),
+                'location_id' => $almacen->id,
+                'is_active' => true,
+            ]
+        );
+        if (! $estadisticas->offline_pin_hash) {
+            $estadisticas->setOfflinePin('1234');
+            $estadisticas->save();
+        }
+        $estadisticas->syncRoles(['estadisticas_pedidos']);
 
         $catMazapan = Category::updateOrCreate(['slug' => 'mazapanes-y-cacahuates'], ['name' => 'Mazapanes y Cacahuates']);
         $catChocolates = Category::updateOrCreate(['slug' => 'chocolates'], ['name' => 'Chocolates']);
@@ -104,6 +152,52 @@ class DulceriaInitialSeeder extends Seeder
         $zonaNorte = Zone::updateOrCreate(['code' => 'ZN-NTE'], ['name' => 'Zona Norte', 'description' => 'Tienditas y dulcerías zona norte']);
         $zonaCentro = Zone::updateOrCreate(['code' => 'ZN-CTR'], ['name' => 'Zona Centro', 'description' => 'Negocios y mercados centro']);
         $zonaSur = Zone::updateOrCreate(['code' => 'ZN-SUR'], ['name' => 'Zona Sur', 'description' => 'Rutas foráneas y colonias sur']);
+
+        $gerenteCentro = User::updateOrCreate(
+            ['email' => 'gerente.centro@dulceria.local'],
+            [
+                'name' => 'Gerente Sucursal Centro',
+                'password' => Hash::make('dulceria123'),
+                'location_id' => $sucCentro->id,
+                'is_active' => true,
+            ]
+        );
+        if (! $gerenteCentro->offline_pin_hash) {
+            $gerenteCentro->setOfflinePin('1234');
+            $gerenteCentro->save();
+        }
+        $gerenteCentro->syncRoles(['gerente_sucursal']);
+
+        $cajeroCentro = User::updateOrCreate(
+            ['email' => 'cajero.centro@dulceria.local'],
+            [
+                'name' => 'Cajero Sucursal Centro',
+                'password' => Hash::make('dulceria123'),
+                'location_id' => $sucCentro->id,
+                'is_active' => true,
+            ]
+        );
+        if (! $cajeroCentro->offline_pin_hash) {
+            $cajeroCentro->setOfflinePin('1234');
+            $cajeroCentro->save();
+        }
+        $cajeroCentro->syncRoles(['cajero']);
+
+        $vendedorNorte = User::updateOrCreate(
+            ['email' => 'zona.norte@dulceria.local'],
+            [
+                'name' => 'Vendedor Zona Norte',
+                'password' => Hash::make('dulceria123'),
+                'location_id' => $almacen->id,
+                'assigned_zone_id' => $zonaNorte->id,
+                'is_active' => true,
+            ]
+        );
+        if (! $vendedorNorte->offline_pin_hash) {
+            $vendedorNorte->setOfflinePin('1234');
+            $vendedorNorte->save();
+        }
+        $vendedorNorte->syncRoles(['vendedor_zona']);
 
         Customer::updateOrCreate(
             ['name' => 'Dulcería La Piñata Feliz'],

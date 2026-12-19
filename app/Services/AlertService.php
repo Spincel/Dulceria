@@ -6,21 +6,37 @@ use App\Models\InventoryBatch;
 use App\Models\InventoryStock;
 use App\Models\Location;
 use App\Models\StockTransfer;
+use App\Models\User;
 
 class AlertService
 {
     /**
      * Genera alertas y notificaciones reales del sistema en tiempo real.
+     * Filtra automáticamente según el rol y sucursal del usuario.
      *
      * @return array{count: int, items: array<int, array<string, mixed>>}
      */
-    public function getSummary(int $limit = 12): array
+    public function getSummary(int $limit = 12, ?User $user = null): array
     {
+        if ($user && $user->hasRole('cajero') && ! $user->hasAnyRole(['admin', 'gerente_sucursal'])) {
+            // Las alertas específicas de cajeros se implementarán en una etapa posterior.
+            return ['count' => 0, 'items' => []];
+        }
+
+        $scopedLocationId = null;
+        if ($user && ! $user->canViewAllLocations() && $user->location_id) {
+            $scopedLocationId = (int) $user->location_id;
+        }
+
         $items = [];
 
         $inTransit = StockTransfer::query()
             ->with(['fromLocation', 'toLocation'])
             ->where('status', 'in_transit')
+            ->when($scopedLocationId, fn ($q) => $q->where(function ($sub) use ($scopedLocationId) {
+                $sub->where('to_location_id', $scopedLocationId)
+                    ->orWhere('from_location_id', $scopedLocationId);
+            }))
             ->latest('id')
             ->limit(5)
             ->get();
@@ -40,6 +56,7 @@ class AlertService
 
         $expiring = InventoryBatch::query()
             ->with(['product', 'location'])
+            ->when($scopedLocationId, fn ($q) => $q->where('location_id', $scopedLocationId))
             ->whereNotNull('expires_at')
             ->where('quantity_remaining', '>', 0)
             ->whereDate('expires_at', '<=', now()->addDays(60))
@@ -63,6 +80,7 @@ class AlertService
 
         $lowStocks = InventoryStock::query()
             ->with(['product.presentations', 'location'])
+            ->when($scopedLocationId, fn ($q) => $q->where('location_id', $scopedLocationId))
             ->whereHas('product', fn ($q) => $q->where('is_active', true))
             ->where('min_stock', '>', 0)
             ->whereColumn('quantity_on_hand', '<=', 'min_stock')
@@ -91,6 +109,7 @@ class AlertService
         $emptyBranches = Location::query()
             ->where('is_active', true)
             ->where('allows_pos', true)
+            ->when($scopedLocationId, fn ($q) => $q->where('id', $scopedLocationId))
             ->withSum('stocks as total_units', 'quantity_on_hand')
             ->get()
             ->filter(fn (Location $l) => (int) ($l->total_units ?? 0) === 0);

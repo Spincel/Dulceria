@@ -11,6 +11,8 @@ class StockTransferItem extends Model
         'stock_transfer_id',
         'product_id',
         'presentation_id',
+        'quantity_requested',
+        'quantity_dispatched',
         'quantity',
         'factor_used',
         'base_quantity',
@@ -19,6 +21,8 @@ class StockTransferItem extends Model
     protected function casts(): array
     {
         return [
+            'quantity_requested' => 'integer',
+            'quantity_dispatched' => 'integer',
             'quantity' => 'integer',
             'factor_used' => 'integer',
             'base_quantity' => 'integer',

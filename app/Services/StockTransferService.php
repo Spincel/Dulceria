@@ -27,6 +27,7 @@ class StockTransferService
             [$vehicleId, $vehicleSnapshot, $driverName] = $this->resolveVehicleMeta($data);
 
             $transfer = StockTransfer::create([
+                'client_uuid' => $data['client_uuid'] ?? null,
                 'folio' => $folio,
                 'from_location_id' => $data['from_location_id'],
                 'to_location_id' => $data['to_location_id'],
@@ -35,6 +36,8 @@ class StockTransferService
                 'vehicle_snapshot' => $vehicleSnapshot,
                 'requested_by_user_id' => $userId,
                 'status' => 'requested',
+                'is_partial' => false,
+                'request_source' => $data['request_source'] ?? 'online',
                 'notes' => $data['notes'] ?? null,
             ]);
 
@@ -49,6 +52,8 @@ class StockTransferService
                 $transfer->items()->create([
                     'product_id' => $product->id,
                     'presentation_id' => $presentation->id,
+                    'quantity_requested' => $qty,
+                    'quantity_dispatched' => null,
                     'quantity' => $qty,
                     'factor_used' => $factor,
                     'base_quantity' => $qty * $factor,
@@ -72,18 +77,40 @@ class StockTransferService
         return DB::transaction(function () use ($transfer, $userId, $meta) {
             $transfer->load(['items.product', 'items.presentation', 'toLocation']);
 
+            $partialOverrides = collect($meta['dispatched_items'] ?? [])->keyBy('item_id');
+            $isPartial = false;
+
             foreach ($transfer->items as $item) {
+                $requested = (int) ($item->quantity_requested ?: $item->quantity);
+                $override = $partialOverrides->get($item->id);
+                $dispatchQty = $override !== null ? max(0, (int) $override['quantity']) : (int) $item->quantity;
+
+                if ($dispatchQty < $requested) {
+                    $isPartial = true;
+                }
+
+                $item->update([
+                    'quantity_requested' => $requested,
+                    'quantity_dispatched' => $dispatchQty,
+                    'quantity' => $dispatchQty,
+                    'base_quantity' => $dispatchQty * $item->factor_used,
+                ]);
+
+                if ($dispatchQty <= 0) {
+                    continue;
+                }
+
                 $this->inventoryService->applyMovement(
                     locationId: (int) $transfer->from_location_id,
                     product: $item->product,
                     presentation: $item->presentation,
-                    presentationQty: (int) $item->quantity,
+                    presentationQty: $dispatchQty,
                     movementType: 'transfer_out',
                     userId: $userId,
                     unitBaseCost: (float) $item->product->base_cost,
                     referenceType: StockTransfer::class,
                     referenceId: $transfer->id,
-                    notes: "Envío {$transfer->folio} hacia {$transfer->toLocation->name}",
+                    notes: ($isPartial ? "Envío parcial {$transfer->folio}" : "Envío {$transfer->folio}")." hacia {$transfer->toLocation->name}",
                 );
             }
 
@@ -91,6 +118,7 @@ class StockTransferService
 
             $transfer->update([
                 'status' => 'in_transit',
+                'is_partial' => $isPartial,
                 'vehicle_id' => $vehicleId,
                 'vehicle_snapshot' => $vehicleSnapshot,
                 'driver_name' => $driverName,
@@ -112,6 +140,10 @@ class StockTransferService
             $transfer->load(['items.product', 'items.presentation', 'fromLocation']);
 
             foreach ($transfer->items as $item) {
+                if ((int) $item->quantity <= 0) {
+                    continue;
+                }
+
                 $this->inventoryService->applyMovement(
                     locationId: (int) $transfer->to_location_id,
                     product: $item->product,

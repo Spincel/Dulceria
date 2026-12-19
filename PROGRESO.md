@@ -1,14 +1,15 @@
 # Registro de Progreso — Dulcería ERP
 
-Última actualización: 2026-12-16
+Última actualización: 2026-12-19
+Commit base estable (pre-Etapa 4): `c370c08` (`Etapa 3: Punto de Venta POS multi-sucursal, cobros mixtos, tickets termicos y Cortes X/Z`)
 
 ## Objetivo General
 Sistema web moderno (**Laravel 13 + Vue 3 + Inertia.js + Tailwind CSS v4 + PWA Offline**) para reemplazar WinCaja / WinMenu / WinVenta, unificando:
-- **Almacén General (Matriz):** Recepción de tráilers, lotes/caducidades, traspasos.
-- **Matriz Público y Sucursales:** Punto de Venta (POS) con stock por ubicación.
+- **Almacén General (Matriz):** Recepción de tráilers, lotes/caducidades, traspasos y vista consolidada de todas las sucursales.
+- **Matriz Público y Sucursales:** Punto de Venta (POS) multi-terminal con stock por ubicación, soporte offline-first en PCs Windows y **Plan B en tablet/celular con chip de datos**.
 - **Vendedores de Zona (Offline-First):** Levantamiento de pedidos y pagos sin internet desde celular/tablet (IndexedDB) + surtido en tiempo real en Almacén (Laravel Reverb).
 - **Compras, Analítica y Tienda Online.**
-- **Despliegue:** Local con Docker + exposición segura por Cloudflare Tunnel hacia dominio real, y posterior migración a servidor VPS/Cloud.
+- **Despliegue:** Actualmente local con Docker (`localhost:8080`, opcional Cloudflare Tunnel) y posterior migración a **servidor en la nube** como fuente única de verdad (el cliente no requiere servidor local propio).
 
 ---
 
@@ -17,7 +18,22 @@ Sistema web moderno (**Laravel 13 + Vue 3 + Inertia.js + Tailwind CSS v4 + PWA O
    - Cada producto define su unidad base mínima de venta (ej. `BOLSA CON 30 PIEZA`, factor `1`) y sus presentaciones cerradas (ej. `CARTON CON 20 BOLSA`, factor `20`), cada una con código de barras propio y precios (`Público`, `Mayoreo`, `Zona`).
 2. **Costos Centralizados:**
    - Un costo maestro por unidad base actualiza/recalcula precios en todas las ubicaciones con historial (`product_cost_histories`).
-3. **Offline en Celular:**
+3. **Almacén por Sucursal y Resurtido a Matriz:**
+   - Cada sucursal tiene su propio inventario (`location_id`) y la Matriz su propio almacén (`is_central_warehouse`).
+   - Matriz ve existencias de todas las sucursales y surte pedidos de resurtido (`requested → in_transit → received`, incluyendo surtido parcial).
+   - Gerente/Encargado de sucursal recibe alertas y recomendaciones de producto por agotarse/agotado (alertas específicas de cajeros se dejan para etapa posterior).
+4. **Arquitectura Cloud + Offline-First en Windows y Plan B Móvil:**
+   - **Fuente única de verdad en la nube** (Laravel 13 + MySQL + Redis + Reverb).
+   - **PCs de cajeros en Windows:** App instalable (PWA hoy; empaquetable en Tauri/Electron si se requiere `.exe` + impresión silenciosa) con catálogo completo en IndexedDB (`Dexie.js`) para operar **aun si al iniciar el día no hay internet**.
+   - **Regla de sincronización:** Nunca sobrescribir el saldo total de stock desde el cliente (`stock = X`). Sincronizar siempre **eventos idempotentes** con `client_uuid` (aperturas de caja, ventas, cortes, solicitudes de resurtido). Si al conciliar un stock queda negativo (`allowNegative: true` ya soportado), se acepta la venta y se levanta **alerta de conciliación**.
+   - **Plan B sin luz o sin internet:** Cajero puede cobrar desde **tablet o celular con chip de datos (4G/5G)** usando el POS responsivo + cámara (`html5-qrcode`) en una **terminal propia** (ej. *Caja Móvil Respaldo*) para no mezclar cortes con la PC apagada. Si el cajero entra desde un móvil y el sistema detecta que **ya tiene un turno abierto en su PC**, le ofrece automáticamente: **(a) Iniciar turno móvil de respaldo vinculado** (`parent_session_id` / estatus *contingencia activa*, visible para el Gerente, con su propio fondo inicial y corte separado o consolidado por cajero al volver la luz), o **(b) Solo consultar**. Así nunca se pierden ni mezclan posibles ventas offline pendientes en la PC apagada. Ticket digital (WhatsApp/correo/PDF) y apertura manual del cajón con llave física.
+   - **Gerente de Sucursal / Matriz:** Monitor de cajeros/terminales con estatus 🟢 *En línea*, 🟡 *Sincronizando / Pendientes*, 🔴 *Sin conexión* (heartbeat periódico + última vez vista). Cuando el gerente no tiene internet, ve su último resumen cacheado con aviso persistente *"Datos NO en vivo"*.
+5. **Pagos (Efectivo / Tarjeta / Transferencia / Mixto) y Cajón de Dinero:**
+   - El sistema **no procesa tarjetas ni guarda datos bancarios completos**; cobra la terminal bancaria física (BBVA, Banorte, Clip, MercadoPago Point, etc.) y el POS registra `auth_code` / `card_last4` / `payment_reference`.
+   - **Efectivo o Mixto con efectivo (`cash_amount > 0`):** imprime ticket + ordena apertura del cajón (RJ11 vía ESC/POS).
+   - **100% Tarjeta o 100% Transferencia:** imprime ticket **sin abrir el cajón**.
+   - **Transferencias:** soportan estatus `verified` / `pending_verification` (*Por verificar en banco*) con banco emisor y folio/clave de rastreo; en Corte Z solo el efectivo neto suma al cajón.
+6. **Offline en Celular (Vendedores de Zona):**
    - Base local IndexedDB (`DulceriaOfflineDB` vía Dexie.js) + Service Worker PWA (`vite-plugin-pwa`) + API Sanctum.
 
 ---
@@ -62,9 +78,45 @@ Sistema web moderno (**Laravel 13 + Vue 3 + Inertia.js + Tailwind CSS v4 + PWA O
 - [x] Caja multi-sucursal (`/pos`) para `Matriz (Venta al Público)`, `Sucursal Centro` y `Sucursal Norte` con descuento automático de inventario por sucursal en Kardex.
 - [x] Venta por caja/pieza con lector USB automático y cámara, tarifa por cliente (`Público / Mayoreo / Zona`), cobro en **Efectivo (con cálculo de cambio), Tarjeta, Transferencia o Mixto**, impresión de ticket térmico (`58mm/80mm`), apertura de caja, **Corte X** en vivo y cierre **Corte Z** con diferencia.
 
-### Pendiente (Siguientes Etapas)
-- **Etapa 4:** Usuarios, Roles/Permisos (Spatie), autorización de crédito, asignación oficial de zona y Dashboard de rotación ABC/utilidades.
-- **Etapa 5:** Tienda en línea y despliegue final en servidor cloud.
+### Etapa 4 (4A → 4E) — Auth/Roles, Terminales, Offline POS, Resurtido Matriz y Pagos/Cajón (COMPLETADA)
+> Verificado: **22 tests, 216 assertions** (`php vendor/bin/phpunit` OK) + **Vite/PWA build verde** (`16.72s`, `sw.js` generado).
+
+- **Etapa 4A — Autenticación, Roles, Sucursal Asignada y PIN Offline (COMPLETADA):**
+  - [x] Migración `2026_12_19_100001_add_auth_and_offline_pin_to_users_table` (`offline_pin_hash`, `offline_pin_salt`, `offline_pin_verifier` SHA-256, `is_active`, `last_login_at`).
+  - [x] Login web (`/login`, `AuthController`, `Pages/Auth/Login.vue`), API Sanctum (`/api/auth/login`, `/api/auth/me`, `/api/auth/verify-pin`, `/api/auth/logout`) y protección de todas las rutas (`auth` / `auth:sanctum` / `role:admin`).
+  - [x] Gestión de usuarios, roles (incl. `gerente_sucursal`), sucursal, zona y PIN offline (`/users`, `UserController`, `Pages/Users/Index.vue`).
+  - [x] Menú lateral filtrado por rol + usuario actual + botón cerrar sesión en `AppLayout.vue` y alertas filtradas por sucursal/rol en `AlertService` (cajeros quedan en 0 alertas por ahora).
+  - [x] **Jerarquía de roles actualizada:**
+    - `admin` (**Admin del Sistema / IT**): control total absoluto y cuentas protegidas.
+    - `gerente_general` (**Gerente General / Matriz**): ve todas las sucursales, crea sucursales y usuarios operativos (gerentes de sucursal, cajeros, vendedores de zona, estadísticas/pedidos, almacén), pero **no** puede crear ni editar cuentas `admin`.
+    - `estadisticas_pedidos` (**Estadísticas y Pedidos — Matriz**): rotación ABC, utilidades estimadas, demanda multi-sucursal, surtido de pedidos de sucursales y sugerencia/recepción de compras a proveedores.
+    - `gerente_sucursal` (**Gerente / Encargado Sucursal**): supervisa su sucursal, sus cajeras/cajeros, transferencias por verificar y resurtido a Matriz.
+    - Operativos: `almacen_jefe`, `surtidor`, `cajero`, `vendedor_zona`, `repartidor` (y `compras` legado).
+  - [x] **Panel Supervisor (`/supervisor`, `SupervisorController`, `Pages/Supervisor/Index.vue`):** tarjetas por sucursal con ventas hoy (efectivo/tarjeta/transf.), alertas, **lista en vivo de cajeras/cajeros y terminales (🟢/🟡/🔴/Contingencia)**, pestaña de **Rotación ABC (30d)** y pestaña de **Sugerido de Compra a Proveedores**.
+  - [x] Cuentas demo sembradas (contraseña `dulceria123`, PIN offline `1234`): `admin@dulceria.local`, `gerente.general@dulceria.local`, `estadisticas@dulceria.local`, `gerente.centro@dulceria.local`, `cajero.centro@dulceria.local`, `zona.norte@dulceria.local`.
+- **Etapa 4B — Terminales de Caja (`pos_terminals`) y Monitor Gerencial Online/Offline (COMPLETADA):**
+  - [x] Migración `2026_12_19_100002_create_pos_terminals_and_session_links` (`pos_terminals`, `parent_session_id`, `session_mode`, `is_contingency`, `client_uuid`, `sync_source`, campos de pago/verificación/cajón).
+  - [x] 7 terminales base sembradas (`MTZ-C1`, `MTZ-MOV`, `CTR-C1`, `CTR-C2`, `CTR-MOV`, `NTE-C1`, `NTE-MOV`).
+  - [x] Múltiples cajas abiertas simultáneas por sucursal en `PosService::openSession()`.
+  - [x] Detección automática en `/pos`: si un cajero entra desde móvil/tablet con un turno abierto en otra terminal, ofrece **Iniciar Turno Móvil de Respaldo (vinculado)** o **Solo consultar**, marcando la PC en contingencia.
+  - [x] Heartbeat periódico (`/api/pos/heartbeat`) y monitor `/pos/terminals` (`PosTerminalController`, `Pages/PosTerminals/Index.vue`) con estados 🟢 *En línea*, 🟡 *Sincronizando*, 🔴 *Sin conexión* y *Contingencia Móvil*.
+- **Etapa 4C — Offline-First en POS (`/pos`) y Vista Cacheada para Gerente/Matriz (COMPLETADA):**
+  - [x] API idempotente `/api/branch/bootstrap` y `/api/branch/sync` (`BranchSyncController`) para sesiones, ventas (marcando `has_stock_discrepancy` si el stock queda negativo), cierres Corte Z y solicitudes de resurtido.
+  - [x] IndexedDB v3 (`resources/js/offline/db.js`) con catálogo completo, stock local calculado (`stock_descargado - ventas_pendientes`), verificador SHA-256 de PIN offline y colas separadas para Zona + Sucursal.
+  - [x] Banner global persistente en `AppLayout.vue` cuando no hay conexión (*"Mostrando datos guardados... pueden NO ser reales"*).
+- **Etapa 4D — Resurtido Sucursal ↔ Matriz y Alertas Gerenciales (COMPLETADA):**
+  - [x] Migración `2026_12_19_100003_add_offline_and_partial_fields_to_stock_transfers` (`client_uuid`, `is_partial`, `request_source`, `quantity_requested`, `quantity_dispatched`).
+  - [x] Pantalla `/restock` (`RestockController`, `Pages/Restock/Index.vue`): `min_stock`/`max_stock` editables por sucursal, cálculo de rotación 30d y días restantes, botón *"Pedir a Matriz"* (también encolable offline), **surtido parcial** y **Matriz Multi-Sucursal** para Admin.
+- **Etapa 4E — Pagos (Tarjeta/Transferencia/Mixto) y Adaptador de Cajón de Dinero (COMPLETADA):**
+  - [x] Captura de `auth_code`, `card_last4`, `bank_name`, `transfer_reference`, confirmación de transferencia (`verified` / `pending_verification`) y bandeja de verificación + discrepancias en `/pos/terminals`.
+  - [x] Regla `should_open_drawer` (`cash_amount > 0`) reflejada en UI y adaptador desacoplado `resources/js/utils/printerAdapter.js` (listo para puente local ESC/POS en Windows).
+  - [x] Compartir ticket digital por WhatsApp desde `/pos` (Plan B móvil/tablet sin luz).
+
+### Pendiente — Etapa 5 (Empaquetado Windows, Analítica ABC/Utilidades, Tienda en Línea y Cloud)
+- [ ] Dashboard de rotación ABC y utilidades por sucursal/producto/zona.
+- [ ] Empaquetado opcional Windows (Tauri/Electron o agente local ESC/POS para impresión silenciosa y pulso físico al cajón RJ11).
+- [ ] Alertas y controles específicos para cajeros (cuando se requiera).
+- [ ] Tienda en línea y despliegue final en servidor cloud (con respaldos automáticos).
 
 ---
 

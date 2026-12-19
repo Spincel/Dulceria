@@ -15,6 +15,22 @@ offlineDb.version(2).stores({
     syncMeta: 'key',
 });
 
+offlineDb.version(3).stores({
+    products: 'id, sku, name, category_id, updated_at',
+    customers: 'id, name, zone_id, phone, updated_at',
+    zones: 'id, code, name',
+    pendingOrders: '++local_id, client_uuid, customer_id, sync_status, created_at',
+    pendingPayments: '++local_id, client_uuid, order_uuid, zone_order_id, sync_status, created_at',
+    syncMeta: 'key',
+    // Etapa 4C: Offline-First Sucursal / POS / Gerente
+    branchProducts: 'id, sku, name, category_id, updated_at',
+    branchMeta: 'key',
+    pendingPosSessions: '++local_id, client_uuid, location_id, sync_status, created_at',
+    pendingPosSales: '++local_id, client_uuid, session_uuid, pos_session_id, sync_status, created_at',
+    pendingPosClosures: '++local_id, session_uuid, pos_session_id, sync_status, created_at',
+    pendingTransferRequests: '++local_id, client_uuid, to_location_id, sync_status, created_at',
+});
+
 export function notifyOfflineChanged() {
     if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('dulceria-offline-updated'));
@@ -22,12 +38,16 @@ export function notifyOfflineChanged() {
 }
 
 export async function getPendingSyncCount() {
-    const [orders, payments] = await Promise.all([
+    const [orders, payments, sessions, sales, closures, transfers] = await Promise.all([
         offlineDb.pendingOrders.where('sync_status').anyOf(['pending', 'error']).count(),
         offlineDb.pendingPayments.where('sync_status').anyOf(['pending', 'error']).count(),
+        offlineDb.pendingPosSessions.where('sync_status').anyOf(['pending', 'error']).count(),
+        offlineDb.pendingPosSales.where('sync_status').anyOf(['pending', 'error']).count(),
+        offlineDb.pendingPosClosures.where('sync_status').anyOf(['pending', 'error']).count(),
+        offlineDb.pendingTransferRequests.where('sync_status').anyOf(['pending', 'error']).count(),
     ]);
 
-    return orders + payments;
+    return orders + payments + sessions + sales + closures + transfers;
 }
 
 const toPlain = (data) => JSON.parse(JSON.stringify(data));
@@ -170,5 +190,186 @@ export async function syncAllPending() {
         syncedCount: syncedOrderSet.size + syncedPaymentSet.size,
         warnings: data.warnings || [],
         orders: data.orders || [],
+    };
+}
+
+// ---------- Etapa 4C: Sucursal / POS / Gerente Offline-First ----------
+
+export async function saveBranchBootstrap(payload) {
+    const clean = toPlain(payload);
+    await offlineDb.transaction('rw', offlineDb.branchProducts, offlineDb.branchMeta, async () => {
+        if (Array.isArray(clean.products)) {
+            await offlineDb.branchProducts.clear();
+            await offlineDb.branchProducts.bulkPut(clean.products);
+        }
+        await offlineDb.branchMeta.put({
+            key: 'snapshot',
+            synced_at: clean.synced_at || new Date().toISOString(),
+            location: clean.location || null,
+            terminals: clean.terminals || [],
+            customers: clean.customers || [],
+            incoming_transfers: clean.incoming_transfers || [],
+            user: clean.user || null,
+            user_open_sessions: clean.user_open_sessions || [],
+        });
+    });
+    notifyOfflineChanged();
+}
+
+export async function loadBranchSnapshot() {
+    const [products, meta, pendingSessions, pendingSales, pendingClosures, pendingTransfers] = await Promise.all([
+        offlineDb.branchProducts.toArray(),
+        offlineDb.branchMeta.get('snapshot'),
+        offlineDb.pendingPosSessions.orderBy('local_id').toArray(),
+        offlineDb.pendingPosSales.orderBy('local_id').reverse().toArray(),
+        offlineDb.pendingPosClosures.orderBy('local_id').toArray(),
+        offlineDb.pendingTransferRequests.orderBy('local_id').reverse().toArray(),
+    ]);
+
+    return {
+        products,
+        syncedAt: meta?.synced_at || null,
+        location: meta?.location || null,
+        terminals: meta?.terminals || [],
+        customers: meta?.customers || [],
+        incomingTransfers: meta?.incoming_transfers || [],
+        user: meta?.user || null,
+        userOpenSessions: meta?.user_open_sessions || [],
+        pendingSessions,
+        pendingSales,
+        pendingClosures,
+        pendingTransfers,
+    };
+}
+
+export async function getLastBranchSyncTime() {
+    const meta = await offlineDb.branchMeta.get('snapshot');
+    return meta?.synced_at || null;
+}
+
+export async function verifyOfflinePinLocally(pin) {
+    const meta = await offlineDb.branchMeta.get('snapshot');
+    const user = meta?.user;
+    if (!user?.offline_pin_salt || !user?.offline_pin_verifier || typeof crypto === 'undefined' || !crypto.subtle) {
+        return false;
+    }
+    const enc = new TextEncoder();
+    const buf = await crypto.subtle.digest('SHA-256', enc.encode(`${user.offline_pin_salt}:${String(pin).trim()}`));
+    const hex = Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    return hex === user.offline_pin_verifier;
+}
+
+export async function queueOfflinePosSession(payload) {
+    const record = {
+        ...toPlain(payload),
+        sync_status: 'pending',
+        created_at: new Date().toISOString(),
+    };
+    await offlineDb.pendingPosSessions.add(record);
+    notifyOfflineChanged();
+    return record;
+}
+
+export async function queueOfflinePosSale(payload) {
+    const record = {
+        ...toPlain(payload),
+        sync_status: 'pending',
+        created_at: new Date().toISOString(),
+    };
+    await offlineDb.pendingPosSales.add(record);
+    notifyOfflineChanged();
+    return record;
+}
+
+export async function queueOfflinePosClosure(payload) {
+    const record = {
+        ...toPlain(payload),
+        sync_status: 'pending',
+        created_at: new Date().toISOString(),
+    };
+    await offlineDb.pendingPosClosures.add(record);
+    notifyOfflineChanged();
+    return record;
+}
+
+export async function queueOfflineTransferRequest(payload) {
+    const record = {
+        ...toPlain(payload),
+        sync_status: 'pending',
+        created_at: new Date().toISOString(),
+    };
+    await offlineDb.pendingTransferRequests.add(record);
+    notifyOfflineChanged();
+    return record;
+}
+
+export async function syncBranchPending(posTerminalId = null) {
+    const [sessions, sales, closures, transfers] = await Promise.all([
+        offlineDb.pendingPosSessions.where('sync_status').anyOf(['pending', 'error']).toArray(),
+        offlineDb.pendingPosSales.where('sync_status').anyOf(['pending', 'error']).toArray(),
+        offlineDb.pendingPosClosures.where('sync_status').anyOf(['pending', 'error']).toArray(),
+        offlineDb.pendingTransferRequests.where('sync_status').anyOf(['pending', 'error']).toArray(),
+    ]);
+
+    if (!sessions.length && !sales.length && !closures.length && !transfers.length) {
+        return { syncedCount: 0, discrepancies: [], warnings: [] };
+    }
+
+    const res = await fetch('/api/branch/sync', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+        },
+        body: JSON.stringify({
+            pos_terminal_id: posTerminalId,
+            sessions,
+            sales,
+            closures,
+            transfer_requests: transfers,
+        }),
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+        throw new Error(data.message || 'No se pudo sincronizar la cola de sucursal.');
+    }
+
+    const sSet = new Set(data.synced_session_uuids || []);
+    const saleSet = new Set(data.synced_sale_uuids || []);
+    const cSet = new Set(data.synced_closure_refs || []);
+    const tSet = new Set(data.synced_transfer_uuids || []);
+
+    await offlineDb.transaction(
+        'rw',
+        offlineDb.pendingPosSessions,
+        offlineDb.pendingPosSales,
+        offlineDb.pendingPosClosures,
+        offlineDb.pendingTransferRequests,
+        async () => {
+            for (const s of sessions) {
+                if (sSet.has(s.client_uuid)) await offlineDb.pendingPosSessions.delete(s.local_id);
+            }
+            for (const sale of sales) {
+                if (saleSet.has(sale.client_uuid)) await offlineDb.pendingPosSales.delete(sale.local_id);
+            }
+            for (const c of closures) {
+                const ref = c.session_uuid || String(c.pos_session_id || '');
+                if (cSet.has(ref)) await offlineDb.pendingPosClosures.delete(c.local_id);
+            }
+            for (const t of transfers) {
+                if (tSet.has(t.client_uuid)) await offlineDb.pendingTransferRequests.delete(t.local_id);
+            }
+        }
+    );
+
+    notifyOfflineChanged();
+
+    return {
+        syncedCount: sSet.size + saleSet.size + cSet.size + tSet.size,
+        discrepancies: data.discrepancies || [],
+        warnings: data.warnings || [],
     };
 }

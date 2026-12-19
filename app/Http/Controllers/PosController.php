@@ -7,6 +7,7 @@ use App\Models\InventoryStock;
 use App\Models\Location;
 use App\Models\PosSale;
 use App\Models\PosSession;
+use App\Models\PosTerminal;
 use App\Models\Product;
 use App\Models\User;
 use App\Services\PosService;
@@ -20,20 +21,56 @@ class PosController extends Controller
 {
     public function index(Request $request): Response
     {
+        $user = $request->user();
+        $canSwitchLocation = $user->canViewAllLocations();
+
         $posLocations = Location::where('is_active', true)
             ->where('allows_pos', true)
+            ->when(! $canSwitchLocation && $user->location_id, fn ($q) => $q->where('id', $user->location_id))
             ->orderBy('name')
             ->get(['id', 'code', 'name', 'type', 'address']);
 
-        $selectedLocationId = $request->integer('location_id') ?: ($posLocations->first()?->id ?? Location::value('id'));
+        $selectedLocationId = $canSwitchLocation
+            ? ($request->integer('location_id') ?: ($posLocations->first()?->id ?? Location::value('id')))
+            : ($user->location_id ?: ($posLocations->first()?->id ?? Location::value('id')));
+
+        $terminals = $selectedLocationId
+            ? PosTerminal::where('location_id', $selectedLocationId)
+                ->where('is_active', true)
+                ->orderBy('is_backup')
+                ->orderBy('code')
+                ->get(['id', 'location_id', 'code', 'name', 'device_type', 'is_backup', 'current_session_status'])
+            : collect();
+
+        $selectedTerminalId = $request->integer('terminal_id') ?: ($terminals->first()?->id ?? null);
 
         $activeSession = $selectedLocationId
-            ? PosSession::with('location')
+            ? PosSession::with(['location', 'terminal', 'parentSession'])
                 ->where('location_id', $selectedLocationId)
                 ->where('status', 'open')
+                ->when($selectedTerminalId, fn ($q) => $q->where('pos_terminal_id', $selectedTerminalId), fn ($q) => $q->whereNull('pos_terminal_id'))
                 ->latest('id')
                 ->first()
             : null;
+
+        // Detecta si este mismo usuario ya tiene una caja abierta en OTRA terminal (contingencia móvil/luz)
+        $otherOpenUserSessions = PosSession::with(['location', 'terminal'])
+            ->where('user_id', $user->id)
+            ->where('status', 'open')
+            ->when($activeSession, fn ($q) => $q->where('id', '!=', $activeSession->id))
+            ->when($selectedTerminalId, fn ($q) => $q->where('pos_terminal_id', '!=', $selectedTerminalId))
+            ->get()
+            ->map(fn (PosSession $s) => [
+                'id' => $s->id,
+                'location_id' => $s->location_id,
+                'location_name' => $s->location?->name,
+                'pos_terminal_id' => $s->pos_terminal_id,
+                'terminal_name' => $s->terminal?->name ?? 'Caja principal',
+                'session_mode' => $s->session_mode,
+                'opened_at' => $s->opened_at?->format('d/m/Y H:i'),
+                'sales_count' => $s->sales_count,
+                'expected_cash_amount' => (float) $s->expected_cash_amount,
+            ]);
 
         $stocks = $selectedLocationId
             ? InventoryStock::where('location_id', $selectedLocationId)->get()->keyBy('product_id')
@@ -87,6 +124,13 @@ class PosController extends Controller
                     'tendered_amount' => (float) $s->tendered_amount,
                     'change_amount' => (float) $s->change_amount,
                     'reference' => $s->payment_reference,
+                    'payment_verification_status' => $s->payment_verification_status,
+                    'card_last4' => $s->card_last4,
+                    'auth_code' => $s->auth_code,
+                    'bank_name' => $s->bank_name,
+                    'transfer_reference' => $s->transfer_reference,
+                    'should_open_drawer' => (bool) $s->should_open_drawer,
+                    'has_stock_discrepancy' => (bool) $s->has_stock_discrepancy,
                     'sold_at' => $s->sold_at?->format('d/m/Y H:i'),
                     'items' => $s->items->map(fn ($i) => [
                         'id' => $i->id,
@@ -126,10 +170,18 @@ class PosController extends Controller
         return Inertia::render('Pos/Index', [
             'posLocations' => $posLocations,
             'selectedLocationId' => $selectedLocationId,
+            'terminals' => $terminals,
+            'selectedTerminalId' => $selectedTerminalId,
+            'otherOpenUserSessions' => $otherOpenUserSessions,
             'activeSession' => $activeSession ? [
                 'id' => $activeSession->id,
                 'location_id' => $activeSession->location_id,
                 'location_name' => $activeSession->location?->name,
+                'pos_terminal_id' => $activeSession->pos_terminal_id,
+                'terminal_name' => $activeSession->terminal?->name ?? 'Caja General',
+                'session_mode' => $activeSession->session_mode,
+                'is_contingency' => (bool) $activeSession->is_contingency,
+                'parent_session_id' => $activeSession->parent_session_id,
                 'opening_amount' => (float) $activeSession->opening_amount,
                 'cash_sales_total' => (float) $activeSession->cash_sales_total,
                 'card_sales_total' => (float) $activeSession->card_sales_total,
@@ -149,6 +201,10 @@ class PosController extends Controller
     {
         $validated = $request->validate([
             'location_id' => ['required', 'exists:locations,id'],
+            'pos_terminal_id' => ['nullable', 'exists:pos_terminals,id'],
+            'parent_session_id' => ['nullable', 'exists:pos_sessions,id'],
+            'session_mode' => ['nullable', 'in:standard,mobile_backup'],
+            'client_uuid' => ['nullable', 'uuid'],
             'opening_amount' => ['required', 'numeric', 'min:0'],
             'notes' => ['nullable', 'string', 'max:255'],
         ]);
@@ -157,22 +213,31 @@ class PosController extends Controller
 
         try {
             $service->openSession(
-                (int) $validated['location_id'],
-                $userId,
-                (float) $validated['opening_amount'],
-                $validated['notes'] ?? null,
+                locationId: (int) $validated['location_id'],
+                userId: $userId,
+                openingAmount: (float) $validated['opening_amount'],
+                notes: $validated['notes'] ?? null,
+                posTerminalId: ! empty($validated['pos_terminal_id']) ? (int) $validated['pos_terminal_id'] : null,
+                parentSessionId: ! empty($validated['parent_session_id']) ? (int) $validated['parent_session_id'] : null,
+                sessionMode: $validated['session_mode'] ?? 'standard',
+                clientUuid: $validated['client_uuid'] ?? null,
             );
         } catch (InvalidArgumentException $e) {
             return back()->withErrors(['pos' => $e->getMessage()]);
         }
 
-        return back()->with('success', 'Caja abierta correctamente. Turno iniciado.');
+        $msg = ($validated['session_mode'] ?? 'standard') === 'mobile_backup'
+            ? 'Turno móvil de respaldo iniciado y vinculado a tu caja anterior.'
+            : 'Caja abierta correctamente. Turno iniciado.';
+
+        return back()->with('success', $msg);
     }
 
     public function storeSale(Request $request, PosService $service): RedirectResponse
     {
         $validated = $request->validate([
             'pos_session_id' => ['required', 'exists:pos_sessions,id'],
+            'client_uuid' => ['nullable', 'uuid'],
             'customer_id' => ['nullable', 'exists:customers,id'],
             'price_tier' => ['required', 'in:public,wholesale,zone'],
             'payment_method' => ['required', 'in:cash,card,transfer,mixed'],
@@ -180,6 +245,11 @@ class PosController extends Controller
             'card_amount' => ['nullable', 'numeric', 'min:0'],
             'transfer_amount' => ['nullable', 'numeric', 'min:0'],
             'payment_reference' => ['nullable', 'string', 'max:120'],
+            'card_last4' => ['nullable', 'string', 'max:4'],
+            'auth_code' => ['nullable', 'string', 'max:40'],
+            'bank_name' => ['nullable', 'string', 'max:80'],
+            'transfer_reference' => ['nullable', 'string', 'max:120'],
+            'transfer_verified' => ['nullable', 'boolean'],
             'notes' => ['nullable', 'string', 'max:255'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.product_id' => ['required', 'exists:products,id'],

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { Link, usePage } from '@inertiajs/vue3';
+import { Link, router, usePage } from '@inertiajs/vue3';
 import {
     AlertTriangle,
     ArrowLeftRight,
@@ -16,12 +16,17 @@ import {
     Flame,
     FolderTree,
     LayoutDashboard,
+    LogOut,
     Menu,
+    Monitor,
     PackageCheck,
+    PackagePlus,
     Percent,
     PlusCircle,
     Receipt,
     ScanBarcode,
+    Shield,
+    ShieldCheck,
     Smartphone,
     Tag,
     Truck,
@@ -31,13 +36,42 @@ import {
     WifiOff,
     X,
 } from 'lucide-vue-next';
-import { getPendingSyncCount } from '../offline/db';
+import { getLastBranchSyncTime, getPendingSyncCount } from '../offline/db';
 
 const page = usePage();
 const mobileMenuOpen = ref(false);
 const notificationsOpen = ref(false);
 const isOnline = ref(typeof navigator !== 'undefined' ? navigator.onLine : true);
 const pendingSyncCount = ref(0);
+const lastBranchSyncAt = ref(null);
+
+const lastSyncLabel = computed(() => {
+    if (!lastBranchSyncAt.value) return 'Sin copia local previa';
+    try {
+        return new Date(lastBranchSyncAt.value).toLocaleString('es-MX', {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+        });
+    } catch {
+        return lastBranchSyncAt.value;
+    }
+});
+
+const authUser = computed(() => page.props.auth?.user || null);
+const userRole = computed(() => authUser.value?.role || 'admin');
+const isAdmin = computed(() => Boolean(authUser.value?.is_admin));
+const canManageUsers = computed(() => Boolean(authUser.value?.can_manage_users));
+const canSupervise = computed(() => Boolean(authUser.value?.can_supervise));
+const canSeeCatalog = computed(() => !['cajero', 'vendedor_zona', 'repartidor'].includes(userRole.value));
+const canSeeZone = computed(() => ['admin', 'gerente_general', 'gerente_sucursal', 'estadisticas_pedidos', 'vendedor_zona', 'almacen_jefe', 'surtidor', 'repartidor'].includes(userRole.value));
+const canSeeDashboard = computed(() => !['cajero'].includes(userRole.value));
+const canSeePos = computed(() => ['admin', 'gerente_general', 'gerente_sucursal', 'cajero'].includes(userRole.value));
+
+const doLogout = () => {
+    router.post('/logout');
+};
 
 const alertsSummary = computed(() => page.props.alertsSummary || { count: 0, items: [] });
 
@@ -86,15 +120,33 @@ const zoneSubItems = [
     { label: 'Mapa y Calor Ventas', href: '/coverage-map', icon: Flame, match: (url) => url.startsWith('/coverage-map') },
 ];
 
-const otherNavItems = [
-    { label: 'Recepción Tráilers', href: '/purchases', icon: PackageCheck, match: (url) => url.startsWith('/purchases') },
-    { label: 'Traspasos', href: '/transfers', icon: ArrowLeftRight, match: (url) => url.startsWith('/transfers') },
-    { label: 'Existencias y Kardex', href: '/inventory', icon: ClipboardList, match: (url) => url.startsWith('/inventory') },
-    { label: 'Sucursales y Proveedores', href: '/locations', icon: Building2, match: (url) => url.startsWith('/locations') },
-];
+const otherNavItems = computed(() => {
+    const items = [];
+    if (['admin', 'gerente_general', 'gerente_sucursal'].includes(userRole.value)) {
+        items.push({ label: 'Monitor de Cajas', href: '/pos/terminals', icon: Monitor, match: (url) => url.startsWith('/pos/terminals') });
+    }
+    if (['admin', 'gerente_general', 'gerente_sucursal', 'estadisticas_pedidos', 'compras', 'almacen_jefe', 'surtidor'].includes(userRole.value)) {
+        items.push({ label: 'Resurtido Matriz', href: '/restock', icon: PackagePlus, match: (url) => url.startsWith('/restock') });
+    }
+    if (['admin', 'gerente_general', 'estadisticas_pedidos', 'compras', 'almacen_jefe'].includes(userRole.value)) {
+        items.push({ label: 'Recepción / Proveedores', href: '/purchases', icon: PackageCheck, match: (url) => url.startsWith('/purchases') });
+    }
+    if (['admin', 'gerente_general', 'gerente_sucursal', 'estadisticas_pedidos', 'almacen_jefe', 'surtidor'].includes(userRole.value)) {
+        items.push({ label: 'Traspasos', href: '/transfers', icon: ArrowLeftRight, match: (url) => url.startsWith('/transfers') });
+        items.push({ label: 'Existencias y Kardex', href: '/inventory', icon: ClipboardList, match: (url) => url.startsWith('/inventory') });
+    }
+    if (['admin', 'gerente_general', 'estadisticas_pedidos', 'compras'].includes(userRole.value)) {
+        items.push({ label: 'Sucursales y Proveedores', href: '/locations', icon: Building2, match: (url) => url.startsWith('/locations') });
+    }
+    if (canManageUsers.value) {
+        items.push({ label: 'Usuarios y Roles', href: '/users', icon: Shield, match: (url) => url.startsWith('/users') });
+    }
+    return items;
+});
 
 const refreshPendingSync = async () => {
     pendingSyncCount.value = await getPendingSyncCount();
+    lastBranchSyncAt.value = await getLastBranchSyncTime();
 };
 
 const updateOnlineStatus = () => {
@@ -131,6 +183,17 @@ onUnmounted(() => {
 
             <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
                 <Link
+                    v-if="canSupervise"
+                    href="/supervisor"
+                    class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition"
+                    :class="$page.url.startsWith('/supervisor') ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'"
+                >
+                    <ShieldCheck class="h-4 w-4 shrink-0" />
+                    <span>Panel Supervisor</span>
+                </Link>
+
+                <Link
+                    v-if="canSeeDashboard"
                     href="/"
                     class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition"
                     :class="$page.url === '/' ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'"
@@ -140,6 +203,7 @@ onUnmounted(() => {
                 </Link>
 
                 <Link
+                    v-if="canSeePos"
                     href="/pos"
                     class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition"
                     :class="$page.url.startsWith('/pos') ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'"
@@ -149,7 +213,7 @@ onUnmounted(() => {
                 </Link>
 
                 <!-- Submenú Catálogo y Costos -->
-                <div class="space-y-1">
+                <div v-if="canSeeCatalog" class="space-y-1">
                     <button
                         type="button"
                         class="w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition"
@@ -180,7 +244,7 @@ onUnmounted(() => {
                 </div>
 
                 <!-- Submenú Ventas de Zona y Surtido -->
-                <div class="space-y-1">
+                <div v-if="canSeeZone" class="space-y-1">
                     <button
                         type="button"
                         class="w-full flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-medium transition"
@@ -224,9 +288,21 @@ onUnmounted(() => {
                 </Link>
             </nav>
 
-            <div class="border-t border-slate-800 p-4 text-xs text-slate-400 space-y-1">
-                <p class="font-medium text-slate-300">Etapa 2: Zona y Surtido</p>
-                <p>Offline-First + Tiempo Real</p>
+            <div class="border-t border-slate-800 p-4 text-xs text-slate-400 space-y-2.5">
+                <div v-if="authUser" class="space-y-0.5">
+                    <p class="font-semibold text-white truncate">{{ authUser.name }}</p>
+                    <p class="text-[11px] text-violet-300 uppercase tracking-wide">{{ authUser.role.replace('_', ' ') }}</p>
+                    <p v-if="authUser.location_name" class="text-[11px] text-slate-400 truncate">{{ authUser.location_name }}</p>
+                </div>
+                <button
+                    v-if="authUser"
+                    type="button"
+                    class="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 py-1.5 text-[11px] font-semibold transition"
+                    @click="doLogout"
+                >
+                    <LogOut class="h-3.5 w-3.5" />
+                    Cerrar sesión
+                </button>
             </div>
         </aside>
 
@@ -242,6 +318,18 @@ onUnmounted(() => {
                 </div>
                 <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
                     <Link
+                        v-if="canSupervise"
+                        href="/supervisor"
+                        class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium"
+                        :class="$page.url.startsWith('/supervisor') ? 'bg-violet-600 text-white' : 'text-slate-300 hover:bg-slate-800'"
+                        @click="mobileMenuOpen = false"
+                    >
+                        <ShieldCheck class="h-4 w-4" />
+                        <span>Panel Supervisor</span>
+                    </Link>
+
+                    <Link
+                        v-if="canSeeDashboard"
                         href="/"
                         class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium"
                         :class="$page.url === '/' ? 'bg-violet-600 text-white' : 'text-slate-300 hover:bg-slate-800'"
@@ -252,6 +340,7 @@ onUnmounted(() => {
                     </Link>
 
                     <Link
+                        v-if="canSeePos"
                         href="/pos"
                         class="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium"
                         :class="$page.url.startsWith('/pos') ? 'bg-violet-600 text-white' : 'text-slate-300 hover:bg-slate-800'"
@@ -261,7 +350,7 @@ onUnmounted(() => {
                         <span>Punto de Venta (POS)</span>
                     </Link>
 
-                    <div class="pt-1 pb-1">
+                    <div v-if="canSeeCatalog" class="pt-1 pb-1">
                         <p class="px-3.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                             Catálogo y Costos
                         </p>
@@ -280,7 +369,7 @@ onUnmounted(() => {
                         </div>
                     </div>
 
-                    <div class="pt-1 pb-1">
+                    <div v-if="canSeeZone" class="pt-1 pb-1">
                         <p class="px-3.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                             Zona y Surtido
                         </p>
@@ -310,6 +399,21 @@ onUnmounted(() => {
                         <component :is="item.icon" class="h-4 w-4" />
                         <span>{{ item.label }}</span>
                     </Link>
+
+                    <div v-if="authUser" class="pt-4 mt-4 border-t border-slate-800 px-3 space-y-2">
+                        <div>
+                            <p class="text-xs font-semibold text-white truncate">{{ authUser.name }}</p>
+                            <p class="text-[10px] text-violet-300 uppercase">{{ authUser.role.replace('_', ' ') }}</p>
+                        </div>
+                        <button
+                            type="button"
+                            class="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-800 text-slate-200 py-2 text-xs font-semibold"
+                            @click="doLogout"
+                        >
+                            <LogOut class="h-3.5 w-3.5" />
+                            Cerrar sesión
+                        </button>
+                    </div>
                 </nav>
             </aside>
         </div>
@@ -424,6 +528,16 @@ onUnmounted(() => {
             </header>
 
             <main class="flex-1 p-4 sm:p-6 space-y-5 max-w-7xl w-full mx-auto">
+                <div
+                    v-if="!isOnline"
+                    class="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900"
+                >
+                    <WifiOff class="h-4 w-4 shrink-0 text-amber-700" />
+                    <span>
+                        Sin conexión — Mostrando datos guardados ({{ lastSyncLabel }}). Existencias, ventas de cajas y estatus de conexión pueden NO ser reales hasta recuperar internet.
+                    </span>
+                </div>
+
                 <div
                     v-if="flashSuccess"
                     class="flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"

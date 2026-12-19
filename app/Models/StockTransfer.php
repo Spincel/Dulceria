@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class StockTransfer extends Model
 {
     protected $fillable = [
+        'client_uuid',
         'folio',
         'from_location_id',
         'to_location_id',
@@ -19,6 +20,8 @@ class StockTransfer extends Model
         'dispatched_by_user_id',
         'received_by_user_id',
         'status',
+        'is_partial',
+        'request_source',
         'notes',
         'dispatched_at',
         'received_at',
@@ -27,6 +30,7 @@ class StockTransfer extends Model
     protected function casts(): array
     {
         return [
+            'is_partial' => 'boolean',
             'dispatched_at' => 'datetime',
             'received_at' => 'datetime',
         ];

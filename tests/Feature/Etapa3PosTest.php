@@ -7,6 +7,7 @@ use App\Models\Location;
 use App\Models\PosSale;
 use App\Models\PosSession;
 use App\Models\Product;
+use App\Models\User;
 use Database\Seeders\DulceriaInitialSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -18,6 +19,7 @@ class Etapa3PosTest extends TestCase
     public function test_pos_full_register_open_sale_stock_deduction_and_z_cut(): void
     {
         $this->seed(DulceriaInitialSeeder::class);
+        $this->actingAs(User::where('email', 'admin@dulceria.local')->firstOrFail());
 
         $matrizTienda = Location::where('code', 'MTZ-TDA')->firstOrFail();
         $product = Product::where('sku', 'DLR-MAZ-30')->with('presentations')->firstOrFail();

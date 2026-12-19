@@ -17,12 +17,21 @@ class HandleInertiaRequests extends Middleware
 
     public function share(Request $request): array
     {
+        $user = $request->user();
+
         return [
             ...parent::share($request),
+            'auth' => [
+                'user' => fn () => $user
+                    ? $user->loadMissing(['roles', 'location', 'assignedZone'])->toAuthArray()
+                    : null,
+            ],
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),
             ],
-            'alertsSummary' => fn () => app(AlertService::class)->getSummary(8),
+            'alertsSummary' => fn () => $user
+                ? app(AlertService::class)->getSummary(8, $user)
+                : ['count' => 0, 'items' => []],
         ];
     }
 }
