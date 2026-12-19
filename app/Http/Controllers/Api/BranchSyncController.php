@@ -62,6 +62,9 @@ class BranchSyncController extends Controller
                         'price_public' => (float) $pr->price_public,
                         'price_wholesale' => (float) $pr->price_wholesale,
                         'price_zone' => (float) $pr->price_zone,
+                        'promo_active' => (bool) $pr->promo_active,
+                        'promo_badge' => $pr->promo_badge,
+                        'promo_message' => $pr->promo_message,
                     ])->values(),
                 ];
             });

@@ -16,8 +16,10 @@ import {
     Link2,
     LogOut,
     MapPin,
+    Maximize2,
     Menu,
     MessageCircle,
+    Minimize2,
     Minus,
     Monitor,
     PauseCircle,
@@ -30,6 +32,7 @@ import {
     Search,
     ShieldAlert,
     ShoppingBag,
+    Sparkles,
     Store,
     Tag,
     Trash2,
@@ -103,6 +106,8 @@ const salesModalOpen = ref(false); // F8
 const catalogModalOpen = ref(false); // F9
 const cutsModalOpen = ref(false);
 const cutModalOpen = ref(false); // F10
+const logoutConfirmOpen = ref(false);
+const isFullscreen = ref(false);
 
 // Verificador de precio (F3)
 const priceQuery = ref('');
@@ -112,6 +117,13 @@ const priceMatch = ref(null);
 const locatorQuery = ref('');
 const locatorResults = ref([]);
 const locatorLoading = ref(false);
+
+// Modal de Aviso de Promoción (bloqueante: solo cierra con Enter, Escape o click en X)
+const promoModal = ref(null);
+const closePromoModal = () => {
+    promoModal.value = null;
+    focusScanner();
+};
 
 // Catálogo rápido (F9)
 const catalogQuery = ref('');
@@ -246,7 +258,62 @@ const changeTerminal = () => {
 };
 
 const doLogout = () => {
+    if (effectiveActiveSession.value || heldTickets.value.length || offlinePendingSales.value.length) {
+        logoutConfirmOpen.value = true;
+        return;
+    }
     router.post('/logout');
+};
+
+const forceLogout = () => {
+    logoutConfirmOpen.value = false;
+    notifyWindowClosing();
+    router.post('/logout');
+};
+
+const toggleFullscreen = async () => {
+    try {
+        if (!document.fullscreenElement) {
+            await document.documentElement.requestFullscreen();
+            isFullscreen.value = true;
+        } else {
+            await document.exitFullscreen();
+            isFullscreen.value = false;
+        }
+    } catch {
+        // Navegador no permitió pantalla completa
+    }
+};
+
+const handleBeforeUnload = (e) => {
+    if (effectiveActiveSession.value || heldTickets.value.length || offlinePendingSales.value.length) {
+        e.preventDefault();
+        e.returnValue = '';
+    }
+};
+
+const notifyWindowClosing = () => {
+    if (!terminalId.value || !navigator.onLine || typeof navigator.sendBeacon !== 'function') return;
+    try {
+        const blob = new Blob(
+            [JSON.stringify({
+                pos_terminal_id: Number(terminalId.value),
+                pending_sync_count: offlinePendingSales.value.length,
+                closing: true,
+            })],
+            { type: 'application/json' }
+        );
+        navigator.sendBeacon('/api/pos/heartbeat', blob);
+    } catch {
+    }
+};
+
+const handlePageHide = () => {
+    notifyWindowClosing();
+};
+
+const handleFullscreenChange = () => {
+    isFullscreen.value = Boolean(document.fullscreenElement);
 };
 
 // --------- Heartbeat & Offline Sync ---------
@@ -321,28 +388,59 @@ const handleOffline = () => {
     isOnline.value = false;
 };
 
-// --------- Catálogo y Carrito ---------
+// --------- Catálogo y Carrito (cada presentación es un artículo distinto) ---------
+const sellableItems = computed(() => {
+    const out = [];
+    for (const p of effectiveProducts.value) {
+        for (const pr of p.presentations || []) {
+            out.push({
+                key: `${p.id}-${pr.id}`,
+                product: p,
+                presentation: pr,
+                product_id: p.id,
+                presentation_id: pr.id,
+                name: p.name,
+                sku: p.sku,
+                barcode: pr.barcode || '',
+                presentation_name: pr.name,
+                conversion_factor: Number(pr.conversion_factor || 1),
+                available_base_stock: Number(p.available_base_stock || 0),
+                aisle_location: p.aisle_location || null,
+                price_public: Number(pr.price_public || 0),
+                price_wholesale: Number(pr.price_wholesale || 0),
+                price_zone: Number(pr.price_zone || 0),
+                promo_active: Boolean(pr.promo_active),
+                promo_badge: pr.promo_badge || 'PROMOCIÓN',
+                promo_message: pr.promo_message || '',
+            });
+        }
+    }
+    return out;
+});
+
 const searchMatches = computed(() => {
     const q = search.value.trim().toLowerCase();
     if (!q) return [];
-    return effectiveProducts.value
+    return sellableItems.value
         .filter(
-            (p) =>
-                p.name.toLowerCase().includes(q) ||
-                p.sku.toLowerCase().includes(q) ||
-                p.presentations.some((pr) => (pr.barcode || '').toLowerCase().includes(q))
+            (it) =>
+                it.name.toLowerCase().includes(q) ||
+                it.sku.toLowerCase().includes(q) ||
+                it.presentation_name.toLowerCase().includes(q) ||
+                it.barcode.toLowerCase().includes(q)
         )
-        .slice(0, 8);
+        .slice(0, 10);
 });
 
 const catalogFiltered = computed(() => {
     const q = catalogQuery.value.trim().toLowerCase();
-    if (!q) return effectiveProducts.value;
-    return effectiveProducts.value.filter(
-        (p) =>
-            p.name.toLowerCase().includes(q) ||
-            p.sku.toLowerCase().includes(q) ||
-            p.presentations.some((pr) => (pr.barcode || '').toLowerCase().includes(q))
+    if (!q) return sellableItems.value;
+    return sellableItems.value.filter(
+        (it) =>
+            it.name.toLowerCase().includes(q) ||
+            it.sku.toLowerCase().includes(q) ||
+            it.presentation_name.toLowerCase().includes(q) ||
+            it.barcode.toLowerCase().includes(q)
     );
 });
 
@@ -383,27 +481,33 @@ const addToCart = (product, presentation = null) => {
         cart.value.push({
             product_id: product.id,
             sku: product.sku,
+            barcode: pres.barcode || '',
             product_name: product.name,
             presentation_id: pres.id,
             presentation_name: pres.name,
-            presentations: product.presentations,
+            promo_active: Boolean(pres.promo_active),
+            promo_badge: pres.promo_badge || 'PROMOCIÓN',
+            promo_message: pres.promo_message || '',
             unit_price: unitPrice,
             quantity: 1,
         });
         selectedRowIdx.value = cart.value.length - 1;
     }
-    tenderedAmount.value = cartTotal.value;
-    lastScanNotice.value = `+1 ${product.name} (${pres.name})`;
+    tenderedAmount.value = Number(cartTotal.value.toFixed(2));
+    lastScanNotice.value = `+1 ${product.name} — ${pres.name}`;
     search.value = '';
-};
 
-const changeRowPresentation = (item, presentationId) => {
-    const pres = (item.presentations || []).find((pr) => Number(pr.id) === Number(presentationId));
-    if (!pres) return;
-    item.presentation_id = pres.id;
-    item.presentation_name = pres.name;
-    item.unit_price = resolvePrice(pres);
-    if (paymentMethod.value === 'cash') tenderedAmount.value = cartTotal.value;
+    // Si la presentación tiene promoción activa con mensaje, mostrar aviso modal bloqueante
+    if (pres.promo_active && pres.promo_message) {
+        promoModal.value = {
+            product_name: product.name,
+            presentation_name: pres.name,
+            barcode: pres.barcode || product.sku,
+            promo_badge: pres.promo_badge || '¡PROMOCIÓN!',
+            promo_message: pres.promo_message,
+            price: unitPrice,
+        };
+    }
 };
 
 const submitSearchBar = () => {
@@ -439,7 +543,8 @@ const handleScan = (code) => {
     }
 
     if (searchMatches.value.length === 1) {
-        addToCart(searchMatches.value[0]);
+        const match = searchMatches.value[0];
+        addToCart(match.product, match.presentation);
         return;
     }
 
@@ -460,6 +565,12 @@ const cartUnitsCount = computed(() =>
 );
 
 watch(cartTotal, (val) => {
+    if (val <= 0) {
+        tenderedAmount.value = 0;
+        cardAmount.value = 0;
+        transferAmount.value = 0;
+        return;
+    }
     if (paymentMethod.value === 'cash' && tenderedAmount.value < val) {
         tenderedAmount.value = Number(val.toFixed(2));
     }
@@ -898,6 +1009,16 @@ const submitSale = async () => {
 
 // --------- Atajos de teclado F1–F12 (estilo OXXO / Farmacias Guadalajara) ---------
 const handleHotkeys = (e) => {
+    // Mientras el modal de promoción esté abierto, SOLO Enter o Escape lo cierran (sin alterar nada más)
+    if (promoModal.value) {
+        if (e.key === 'Enter' || e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closePromoModal();
+        }
+        return;
+    }
+
     if (e.key === 'Escape') {
         closeAllFunctionModals();
         scannerOpen.value = false;
@@ -957,7 +1078,10 @@ onMounted(async () => {
     }, 1000);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    window.addEventListener('keydown', handleHotkeys);
+    window.addEventListener('keydown', handleHotkeys, true);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
 
     const snap = await loadBranchSnapshot();
     offlineProducts.value = snap.products || [];
@@ -971,7 +1095,10 @@ onMounted(async () => {
 onUnmounted(() => {
     window.removeEventListener('online', handleOnline);
     window.removeEventListener('offline', handleOffline);
-    window.removeEventListener('keydown', handleHotkeys);
+    window.removeEventListener('keydown', handleHotkeys, true);
+    window.removeEventListener('beforeunload', handleBeforeUnload);
+    window.removeEventListener('pagehide', handlePageHide);
+    document.removeEventListener('fullscreenchange', handleFullscreenChange);
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (clockTimer) clearInterval(clockTimer);
 });
@@ -987,7 +1114,7 @@ const functionTiles = computed(() => [
     { key: 'F8', label: 'Tickets del Turno', desc: `Reimprimir o WhatsApp (${allShiftSales.value.length})`, icon: Receipt, color: 'text-indigo-600 bg-indigo-50', action: () => { closeAllFunctionModals(); salesModalOpen.value = true; } },
     { key: 'F9', label: 'Catálogo Rápido', desc: 'Productos sin código de barras', icon: Grid3X3, color: 'text-fuchsia-600 bg-fuchsia-50', action: () => { closeAllFunctionModals(); catalogModalOpen.value = true; } },
     { key: 'F10', label: 'Corte X / Cerrar (Z)', desc: 'Arqueo en vivo y cierre', icon: Calculator, color: 'text-slate-700 bg-slate-100', action: openCutModal },
-    { key: 'CAM', label: 'Cámara Escáner', desc: 'Plan B con tablet o celular', icon: Camera, color: 'text-rose-600 bg-rose-50', action: () => { closeAllFunctionModals(); scannerOpen.value = true; } },
+    { key: 'CAM', label: 'Cámara Escáner', desc: 'Solo tablet/celular sin lector USB', icon: Camera, color: 'text-rose-600 bg-rose-50', action: () => { closeAllFunctionModals(); scannerOpen.value = true; } },
     { key: 'HIST', label: 'Cortes Z Anteriores', desc: `${props.closedSessions.length} registros`, icon: History, color: 'text-slate-600 bg-slate-100', action: () => { closeAllFunctionModals(); cutsModalOpen.value = true; } },
 ]);
 </script>
@@ -1061,6 +1188,16 @@ const functionTiles = computed(() => [
                 >
                     <Calculator class="h-3.5 w-3.5" />
                     <span class="hidden sm:inline">Cerrar Caja</span>
+                </button>
+
+                <button
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300"
+                    :title="isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'"
+                    @click="toggleFullscreen"
+                >
+                    <Minimize2 v-if="isFullscreen" class="h-3.5 w-3.5" />
+                    <Maximize2 v-else class="h-3.5 w-3.5" />
                 </button>
 
                 <button
@@ -1307,23 +1444,27 @@ const functionTiles = computed(() => [
                                 class="absolute left-0 right-0 top-full mt-1.5 rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden divide-y divide-slate-100 z-30"
                             >
                                 <button
-                                    v-for="p in searchMatches"
-                                    :key="p.id"
+                                    v-for="it in searchMatches"
+                                    :key="it.key"
                                     type="button"
                                     class="w-full px-4 py-2.5 text-left hover:bg-violet-50 flex items-center justify-between gap-3 text-xs transition"
-                                    @click="addToCart(p)"
+                                    @click="addToCart(it.product, it.presentation)"
                                 >
                                     <div class="min-w-0">
-                                        <p class="font-bold text-slate-900 truncate">{{ p.name }}</p>
+                                        <p class="font-bold text-slate-900 truncate flex items-center gap-1.5">
+                                            <span>{{ it.name }}</span>
+                                            <span v-if="it.promo_active" class="rounded bg-amber-100 text-amber-800 px-1.5 py-0.5 text-[9px] font-extrabold uppercase">PROMO</span>
+                                        </p>
                                         <p class="text-[11px] text-slate-500 truncate">
-                                            {{ p.sku }} • {{ p.presentations[0]?.name }}
-                                            <span v-if="p.aisle_location" class="text-violet-700 font-semibold"> • {{ p.aisle_location }}</span>
+                                            <strong class="text-slate-700">{{ it.presentation_name }}</strong>
+                                            <span v-if="it.barcode"> • {{ it.barcode }}</span>
+                                            <span v-if="it.aisle_location" class="text-violet-700 font-semibold"> • {{ it.aisle_location }}</span>
                                         </p>
                                     </div>
                                     <div class="text-right shrink-0">
-                                        <p class="font-extrabold text-violet-700">{{ money(resolvePrice(p.presentations[0])) }}</p>
-                                        <p class="text-[10px]" :class="p.available_base_stock > 0 ? 'text-emerald-600' : 'text-rose-600'">
-                                            Stock: {{ p.available_base_stock }}
+                                        <p class="font-extrabold text-violet-700">{{ money(resolvePrice(it.presentation)) }}</p>
+                                        <p class="text-[10px]" :class="it.available_base_stock > 0 ? 'text-emerald-600' : 'text-rose-600'">
+                                            Stock: {{ it.available_base_stock }}
                                         </p>
                                     </div>
                                 </button>
@@ -1372,19 +1513,21 @@ const functionTiles = computed(() => [
                             >
                                 <td class="px-3 py-3 text-center font-mono text-xs text-slate-400">{{ idx + 1 }}</td>
                                 <td class="px-3 py-3">
-                                    <p class="font-bold text-slate-900 leading-snug">{{ item.product_name }}</p>
-                                    <p class="text-[11px] text-slate-400 font-mono">{{ item.sku }}</p>
+                                    <p class="font-bold text-slate-900 leading-snug flex items-center gap-1.5">
+                                        <span>{{ item.product_name }}</span>
+                                        <span
+                                            v-if="item.promo_active"
+                                            class="inline-flex items-center gap-0.5 rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[9px] font-extrabold uppercase"
+                                        >
+                                            <Sparkles class="h-2.5 w-2.5" /> {{ item.promo_badge || 'PROMO' }}
+                                        </span>
+                                    </p>
+                                    <p class="text-[11px] text-slate-400 font-mono">{{ item.barcode || item.sku }}</p>
                                 </td>
                                 <td class="px-3 py-3">
-                                    <select
-                                        :value="item.presentation_id"
-                                        class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold max-w-[170px]"
-                                        @change="changeRowPresentation(item, $event.target.value)"
-                                    >
-                                        <option v-for="pr in item.presentations" :key="pr.id" :value="pr.id">
-                                            {{ pr.name }}
-                                        </option>
-                                    </select>
+                                    <span class="inline-flex items-center rounded-lg bg-slate-100 border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-800">
+                                        {{ item.presentation_name }}
+                                    </span>
                                 </td>
                                 <td class="px-3 py-3">
                                     <div class="flex items-center justify-center gap-1">
@@ -1420,22 +1563,25 @@ const functionTiles = computed(() => [
                             <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">Acceso rápido</p>
                             <div class="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
                                 <button
-                                    v-for="p in effectiveProducts.slice(0, 9)"
-                                    :key="p.id"
+                                    v-for="it in sellableItems.slice(0, 12)"
+                                    :key="it.key"
                                     type="button"
                                     class="text-left rounded-xl border border-slate-200 bg-white hover:border-violet-400 hover:bg-violet-50/40 p-3 transition shadow-sm"
-                                    @click="addToCart(p)"
+                                    @click="addToCart(it.product, it.presentation)"
                                 >
                                     <div class="flex justify-between items-start gap-2">
-                                        <p class="text-xs font-bold text-slate-900 line-clamp-2">{{ p.name }}</p>
-                                        <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0" :class="p.available_base_stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'">
-                                            {{ p.available_base_stock }}
+                                        <p class="text-xs font-bold text-slate-900 line-clamp-2">{{ it.name }}</p>
+                                        <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0" :class="it.available_base_stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'">
+                                            {{ it.available_base_stock }}
                                         </span>
                                     </div>
-                                    <div class="mt-2 flex items-center justify-between text-[11px]">
-                                        <span class="text-slate-500 truncate">{{ p.presentations[0]?.name }}</span>
-                                        <strong class="text-violet-700 font-mono text-xs">{{ money(resolvePrice(p.presentations[0])) }}</strong>
+                                    <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+                                        <span class="text-slate-600 font-semibold truncate">{{ it.presentation_name }}</span>
+                                        <strong class="text-violet-700 font-mono text-xs shrink-0">{{ money(resolvePrice(it.presentation)) }}</strong>
                                     </div>
+                                    <p v-if="it.promo_active" class="mt-1 inline-flex items-center gap-0.5 rounded bg-amber-100 text-amber-800 px-1.5 py-0.5 text-[9px] font-extrabold uppercase">
+                                        <Sparkles class="h-2.5 w-2.5" /> {{ it.promo_badge }}
+                                    </p>
                                 </button>
                             </div>
                         </div>
@@ -1781,30 +1927,23 @@ const functionTiles = computed(() => [
                     </div>
                 </div>
                 <div class="p-4 overflow-y-auto grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    <article v-for="p in catalogFiltered" :key="p.id" class="rounded-2xl border border-slate-200 p-3.5 space-y-2 flex flex-col justify-between">
+                    <article v-for="it in catalogFiltered" :key="it.key" class="rounded-2xl border border-slate-200 p-3.5 space-y-2 flex flex-col justify-between">
                         <div>
                             <div class="flex justify-between items-start gap-2">
-                                <h4 class="text-xs font-bold text-slate-900">{{ p.name }}</h4>
-                                <span class="rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0" :class="p.available_base_stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'">
-                                    {{ p.available_base_stock }}
+                                <h4 class="text-xs font-bold text-slate-900">{{ it.name }}</h4>
+                                <span class="rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0" :class="it.available_base_stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'">
+                                    {{ it.available_base_stock }}
                                 </span>
                             </div>
-                            <div class="mt-2 flex flex-wrap gap-1">
-                                <button
-                                    v-for="pres in p.presentations"
-                                    :key="pres.id"
-                                    type="button"
-                                    class="rounded-lg border px-2 py-1 text-[10px] font-bold"
-                                    :class="getSelectedPresentation(p)?.id === pres.id ? 'border-violet-600 bg-violet-50 text-violet-900' : 'border-slate-300 text-slate-700'"
-                                    @click="selectedPresentationByProduct[p.id] = pres.id"
-                                >
-                                    {{ pres.name }}
-                                </button>
-                            </div>
+                            <p class="mt-1 text-[11px] font-bold text-violet-800">{{ it.presentation_name }}</p>
+                            <p class="text-[10px] font-mono text-slate-400">{{ it.barcode || it.sku }}</p>
+                            <p v-if="it.promo_active" class="mt-1 inline-flex items-center gap-0.5 rounded bg-amber-100 text-amber-800 px-1.5 py-0.5 text-[9px] font-extrabold uppercase">
+                                <Sparkles class="h-2.5 w-2.5" /> {{ it.promo_badge }}
+                            </p>
                         </div>
-                        <div v-if="getSelectedPresentation(p)" class="flex items-center justify-between pt-2 border-t border-slate-100">
-                            <span class="text-sm font-extrabold font-mono text-violet-700">{{ money(resolvePrice(getSelectedPresentation(p))) }}</span>
-                            <button type="button" class="rounded-xl bg-violet-600 hover:bg-violet-700 px-3 py-1.5 text-xs font-bold text-white" @click="addToCart(p); catalogModalOpen = false">
+                        <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+                            <span class="text-sm font-extrabold font-mono text-violet-700">{{ money(resolvePrice(it.presentation)) }}</span>
+                            <button type="button" class="rounded-xl bg-violet-600 hover:bg-violet-700 px-3 py-1.5 text-xs font-bold text-white" @click="addToCart(it.product, it.presentation); catalogModalOpen = false">
                                 + Agregar
                             </button>
                         </div>
@@ -1891,6 +2030,87 @@ const functionTiles = computed(() => [
                 <div class="flex gap-2">
                     <button type="button" class="flex-1 rounded-xl border border-slate-300 py-2 text-xs" @click="pinModalOpen = false">Cancelar</button>
                     <button type="button" class="flex-1 rounded-xl bg-violet-600 py-2 text-xs font-bold text-white" @click="confirmOfflinePin">Confirmar</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Modal Bloqueante de Aviso de Promoción (SOLO cierra con Enter, Escape o click en X) -->
+        <div
+            v-if="promoModal"
+            class="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/75 p-4"
+            role="alertdialog"
+            aria-modal="true"
+        >
+            <div class="w-full max-w-md rounded-3xl bg-white shadow-2xl border-2 border-amber-400 overflow-hidden">
+                <div class="flex items-center justify-between bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-3.5 text-white">
+                    <div class="flex items-center gap-2 font-extrabold text-sm">
+                        <Sparkles class="h-5 w-5" />
+                        <span>{{ promoModal.promo_badge }}</span>
+                    </div>
+                    <button
+                        type="button"
+                        class="rounded-lg bg-white/20 hover:bg-white/30 p-1 text-white transition"
+                        title="Cerrar aviso (Enter / Escape)"
+                        @click="closePromoModal"
+                    >
+                        <X class="h-5 w-5" />
+                    </button>
+                </div>
+                <div class="p-6 space-y-4 text-center">
+                    <div>
+                        <p class="text-base font-extrabold text-slate-900">{{ promoModal.product_name }}</p>
+                        <p class="text-xs font-bold text-violet-700 mt-0.5">{{ promoModal.presentation_name }} • {{ money(promoModal.price) }}</p>
+                    </div>
+                    <div class="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-sm font-semibold text-amber-950 leading-relaxed">
+                        {{ promoModal.promo_message }}
+                    </div>
+                    <p class="text-[11px] text-slate-500">
+                        Presiona <kbd class="rounded bg-slate-100 border border-slate-300 px-1.5 py-0.5 font-mono font-bold text-slate-800">Enter</kbd>,
+                        <kbd class="rounded bg-slate-100 border border-slate-300 px-1.5 py-0.5 font-mono font-bold text-slate-800">Esc</kbd>
+                        o haz click en la <strong>X</strong> para continuar cobrando.
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Aviso propio si el cajero intenta Cerrar Sesión con turno abierto -->
+        <div
+            v-if="logoutConfirmOpen"
+            class="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/75 p-4"
+            @click.self="logoutConfirmOpen = false"
+        >
+            <div class="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl space-y-4">
+                <div class="flex items-start gap-3">
+                    <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
+                        <ShieldAlert class="h-5 w-5" />
+                    </div>
+                    <div>
+                        <h3 class="text-sm font-extrabold text-slate-900">No has cerrado tu turno</h3>
+                        <p class="text-xs text-slate-600 mt-1">
+                            <span v-if="effectiveActiveSession">Tienes un turno abierto en <strong>{{ currentTerminalLabel }}</strong>. </span>
+                            <span v-if="heldTickets.length">Hay <strong>{{ heldTickets.length }} cuenta(s) en espera</strong>. </span>
+                            <span v-if="offlinePendingSales.length">Hay <strong>{{ offlinePendingSales.length }} venta(s) offline pendientes</strong>.</span>
+                        </p>
+                        <p class="text-[11px] text-slate-500 mt-1">
+                            Si sales ahora, tu turno permanecerá abierto y el gerente verá esta caja como <strong>Sin conexión</strong>.
+                        </p>
+                    </div>
+                </div>
+                <div class="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+                    <button type="button" class="rounded-xl border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700" @click="logoutConfirmOpen = false">
+                        Cancelar
+                    </button>
+                    <button
+                        v-if="effectiveActiveSession"
+                        type="button"
+                        class="rounded-xl bg-violet-600 hover:bg-violet-700 px-3.5 py-2 text-xs font-bold text-white"
+                        @click="logoutConfirmOpen = false; openCutModal()"
+                    >
+                        Hacer Corte Z primero
+                    </button>
+                    <button type="button" class="rounded-xl bg-rose-600 hover:bg-rose-700 px-3.5 py-2 text-xs font-bold text-white" @click="forceLogout">
+                        Salir de todos modos
+                    </button>
                 </div>
             </div>
         </div>

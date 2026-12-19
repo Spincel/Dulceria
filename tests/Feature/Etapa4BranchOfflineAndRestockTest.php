@@ -69,6 +69,13 @@ class Etapa4BranchOfflineAndRestockTest extends TestCase
             'pending_sync_count' => 0,
         ])->assertOk()->assertJson(['connection_status' => 'online']);
 
+        // Señal closing (sendBeacon al cerrar ventana) la marca offline al instante
+        $this->postJson('/api/pos/heartbeat', [
+            'pos_terminal_id' => $mov->id,
+            'pending_sync_count' => 0,
+            'closing' => true,
+        ])->assertOk()->assertJson(['connection_status' => 'offline']);
+
         $this->actingAs($gerente)->get('/pos/terminals')->assertStatus(200);
     }
 

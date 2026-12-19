@@ -119,6 +119,9 @@ class PosController extends Controller
                         'price_public' => (float) $pr->price_public,
                         'price_wholesale' => (float) $pr->price_wholesale,
                         'price_zone' => (float) $pr->price_zone,
+                        'promo_active' => (bool) $pr->promo_active,
+                        'promo_badge' => $pr->promo_badge,
+                        'promo_message' => $pr->promo_message,
                     ])->values(),
                 ];
             });
@@ -374,6 +377,9 @@ class PosController extends Controller
                     'price_public' => (float) $pr->price_public,
                     'price_wholesale' => (float) $pr->price_wholesale,
                     'price_zone' => (float) $pr->price_zone,
+                    'promo_active' => (bool) $pr->promo_active,
+                    'promo_badge' => $pr->promo_badge,
+                    'promo_message' => $pr->promo_message,
                 ])->values(),
                 'branches' => $locations->map(function (Location $loc) use ($pStocks, $currentLocationId) {
                     $s = $pStocks->get($loc->id);

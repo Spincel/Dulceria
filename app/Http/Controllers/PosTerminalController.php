@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Events\PosTerminalUpdated;
 use App\Models\Location;
 use App\Models\PosSale;
 use App\Models\PosSession;
@@ -184,11 +185,15 @@ class PosTerminalController extends Controller
             'pending_sync_count' => ['nullable', 'integer', 'min:0'],
             'device_uuid' => ['nullable', 'uuid'],
             'app_version' => ['nullable', 'string', 'max:40'],
+            'closing' => ['nullable', 'boolean'],
         ]);
 
         $terminal = PosTerminal::findOrFail($validated['pos_terminal_id']);
+        $isClosing = (bool) ($validated['closing'] ?? false);
+
         $updates = [
-            'last_seen_at' => now(),
+            // Si la pestaña/ventana reporta cierre, marcar como desconectada al instante
+            'last_seen_at' => $isClosing ? now()->subMinutes(3) : now(),
             'pending_sync_count' => (int) ($validated['pending_sync_count'] ?? 0),
             'current_user_id' => $request->user()?->id ?? $terminal->current_user_id,
         ];
@@ -201,6 +206,16 @@ class PosTerminalController extends Controller
         }
 
         $terminal->update($updates);
+
+        try {
+            broadcast(new PosTerminalUpdated(
+                $terminal->location_id,
+                $terminal->id,
+                $isClosing ? 'window_closed' : 'heartbeat'
+            ));
+        } catch (\Throwable) {
+            // No bloquear el latido si Reverb no está disponible
+        }
 
         return response()->json([
             'ok' => true,

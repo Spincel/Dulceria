@@ -18,6 +18,9 @@ class ProductPresentation extends Model
         'price_public',
         'price_wholesale',
         'price_zone',
+        'promo_active',
+        'promo_badge',
+        'promo_message',
         'is_active',
     ];
 
@@ -31,6 +34,7 @@ class ProductPresentation extends Model
             'price_public' => 'decimal:2',
             'price_wholesale' => 'decimal:2',
             'price_zone' => 'decimal:2',
+            'promo_active' => 'boolean',
             'is_active' => 'boolean',
         ];
     }

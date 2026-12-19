@@ -21,6 +21,7 @@ import {
     WifiOff,
 } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
+import { echo } from '../../echo';
 
 const props = defineProps({
     canViewAll: { type: Boolean, default: false },
@@ -35,11 +36,17 @@ const props = defineProps({
 
 const tab = ref(props.isStatsRole ? 'stats' : 'branches'); // 'branches' | 'stats' | 'suppliers'
 let timer = null;
+let debounceTimer = null;
 
 const refreshLive = () => {
     if (navigator.onLine) {
         router.reload({ preserveScroll: true });
     }
+};
+
+const scheduleRefresh = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(refreshLive, 450);
 };
 
 const deviceIcon = (type) => {
@@ -64,10 +71,19 @@ const money = (v) =>
     new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(v || 0));
 
 onMounted(() => {
-    timer = setInterval(refreshLive, 30000);
+    try {
+        echo.channel('pos.monitor').listen('.terminal.updated', scheduleRefresh);
+    } catch {
+    }
+    timer = setInterval(refreshLive, 10000);
 });
 onUnmounted(() => {
+    try {
+        echo.leaveChannel('pos.monitor');
+    } catch {
+    }
     if (timer) clearInterval(timer);
+    if (debounceTimer) clearTimeout(debounceTimer);
 });
 </script>
 

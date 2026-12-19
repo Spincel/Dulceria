@@ -16,6 +16,7 @@ import {
     XCircle,
 } from 'lucide-vue-next';
 import AppLayout from '../../Layouts/AppLayout.vue';
+import { echo } from '../../echo';
 
 const props = defineProps({
     locations: { type: Array, default: () => [] },
@@ -28,7 +29,25 @@ const props = defineProps({
 
 const locationFilter = ref(props.selectedLocationId || '');
 const createOpen = ref(false);
+const lastLiveUpdate = ref(null);
 let pollTimer = null;
+let debounceTimer = null;
+
+const refreshOnlyData = () => {
+    if (!navigator.onLine) return;
+    router.reload({
+        only: ['terminals', 'pendingTransfers', 'discrepancies', 'summary'],
+        preserveScroll: true,
+        onSuccess: () => {
+            lastLiveUpdate.value = new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        },
+    });
+};
+
+const scheduleRefresh = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(refreshOnlyData, 350);
+};
 
 const createForm = useForm({
     location_id: props.selectedLocationId || props.locations[0]?.id || '',
@@ -71,15 +90,21 @@ const money = (v) =>
     new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(v || 0));
 
 onMounted(() => {
-    pollTimer = setInterval(() => {
-        if (navigator.onLine) {
-            router.reload({ only: ['terminals', 'pendingTransfers', 'discrepancies', 'summary'], preserveScroll: true });
-        }
-    }, 30000);
+    try {
+        echo.channel('pos.monitor').listen('.terminal.updated', scheduleRefresh);
+    } catch {
+        // Fallback polling cubrirá el caso si WebSocket no conecta
+    }
+    pollTimer = setInterval(refreshOnlyData, 10000);
 });
 
 onUnmounted(() => {
+    try {
+        echo.leaveChannel('pos.monitor');
+    } catch {
+    }
     if (pollTimer) clearInterval(pollTimer);
+    if (debounceTimer) clearTimeout(debounceTimer);
 });
 </script>
 
@@ -124,6 +149,10 @@ onUnmounted(() => {
                 <button type="button" class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50" @click="reload">
                     <RefreshCw class="h-3.5 w-3.5" /> Actualizar
                 </button>
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-bold text-emerald-800">
+                    <span class="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                    En vivo{{ lastLiveUpdate ? ` • ${lastLiveUpdate}` : '' }}
+                </span>
             </div>
 
             <button

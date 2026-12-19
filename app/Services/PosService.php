@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Events\PosTerminalUpdated;
 use App\Models\PosSale;
 use App\Models\PosSession;
 use App\Models\PosTerminal;
@@ -93,6 +94,11 @@ class PosService
                     'current_session_status' => $isBackup ? 'contingency' : 'open',
                     'last_seen_at' => now(),
                 ]);
+            }
+
+            try {
+                broadcast(new PosTerminalUpdated($locationId, $posTerminalId, $isBackup ? 'contingency_opened' : 'session_opened'));
+            } catch (\Throwable) {
             }
 
             return $session->load(['location', 'terminal', 'parentSession', 'user']);
@@ -266,6 +272,11 @@ class PosService
                 'expected_cash_amount' => round((float) $session->opening_amount + $newCashTotal, 2),
             ]);
 
+            try {
+                broadcast(new PosTerminalUpdated((int) $session->location_id, $session->pos_terminal_id, 'sale_registered'));
+            } catch (\Throwable) {
+            }
+
             return $sale->fresh(['location', 'customer', 'items.product', 'items.presentation']);
         });
     }
@@ -294,6 +305,11 @@ class PosService
                 'current_user_id' => null,
                 'last_seen_at' => now(),
             ]);
+        }
+
+        try {
+            broadcast(new PosTerminalUpdated((int) $session->location_id, $session->pos_terminal_id, 'session_closed'));
+        } catch (\Throwable) {
         }
 
         return $session->fresh(['location', 'terminal', 'user']);
