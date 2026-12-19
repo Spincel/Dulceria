@@ -1,18 +1,27 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
-import { Head, router, useForm } from '@inertiajs/vue3';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
 import {
+    ArrowLeft,
+    Boxes,
     Calculator,
     Camera,
     Check,
+    Clock,
     CreditCard,
     DollarSign,
+    Grid3X3,
     History,
     KeyRound,
-    Lock,
+    Link2,
+    LogOut,
+    MapPin,
+    Menu,
     MessageCircle,
     Minus,
     Monitor,
+    PauseCircle,
+    Play,
     Plus,
     Printer,
     Receipt,
@@ -22,12 +31,14 @@ import {
     ShieldAlert,
     ShoppingBag,
     Store,
+    Tag,
     Trash2,
     Unlock,
+    Unlink,
+    Wifi,
     WifiOff,
     X,
 } from 'lucide-vue-next';
-import AppLayout from '../../Layouts/AppLayout.vue';
 import BarcodeScannerModal from '../../Components/BarcodeScannerModal.vue';
 import ThermalTicketModal from '../../Components/ThermalTicketModal.vue';
 import { useBarcodeScanner } from '../../composables/useBarcodeScanner';
@@ -40,13 +51,17 @@ import {
     syncBranchPending,
     verifyOfflinePinLocally,
 } from '../../offline/db';
-import { buildWhatsappTicketText, dispatchTicketAndDrawer, shouldOpenDrawerForSale } from '../../utils/printerAdapter';
+import { buildWhatsappTicketText, dispatchTicketAndDrawer } from '../../utils/printerAdapter';
 
 const props = defineProps({
     posLocations: Array,
     selectedLocationId: Number,
     terminals: { type: Array, default: () => [] },
     selectedTerminalId: { type: Number, default: null },
+    canManageTerminals: { type: Boolean, default: false },
+    boundTerminal: { type: Object, default: null },
+    activeTerminalName: { type: String, default: null },
+    activeTerminalCode: { type: String, default: null },
     otherOpenUserSessions: { type: Array, default: () => [] },
     activeSession: Object,
     products: Array,
@@ -54,6 +69,11 @@ const props = defineProps({
     recentSales: Array,
     closedSessions: Array,
 });
+
+const page = usePage();
+const authUser = computed(() => page.props.auth?.user || null);
+const isCashierOnly = computed(() => authUser.value?.role === 'cajero');
+const backPanelHref = computed(() => (authUser.value?.can_supervise ? '/supervisor' : '/'));
 
 const makeUuid = () =>
     typeof crypto !== 'undefined' && crypto.randomUUID
@@ -63,14 +83,40 @@ const makeUuid = () =>
               return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
           });
 
-const activeTab = ref('pos'); // 'pos' | 'sales' | 'cuts'
+const HELD_KEY = 'dulceria_pos_held_tickets_v1';
+
 const locationId = ref(props.selectedLocationId || '');
 const terminalId = ref(props.selectedTerminalId || '');
 const search = ref('');
+const searchInputRef = ref(null);
 const scannerOpen = ref(false);
 const selectedPresentationByProduct = reactive({});
 const cart = ref([]);
+const selectedRowIdx = ref(-1);
+const heldTickets = ref([]);
 
+// Modales de funciones F1–F10
+const menuModalOpen = ref(false); // F1
+const priceModalOpen = ref(false); // F3
+const locatorModalOpen = ref(false); // F4
+const salesModalOpen = ref(false); // F8
+const catalogModalOpen = ref(false); // F9
+const cutsModalOpen = ref(false);
+const cutModalOpen = ref(false); // F10
+
+// Verificador de precio (F3)
+const priceQuery = ref('');
+const priceMatch = ref(null);
+
+// Buscador de ubicación / otras sucursales (F4)
+const locatorQuery = ref('');
+const locatorResults = ref([]);
+const locatorLoading = ref(false);
+
+// Catálogo rápido (F9)
+const catalogQuery = ref('');
+
+// Pago
 const customerId = ref('');
 const priceTier = ref('public');
 const paymentMethod = ref('cash');
@@ -84,6 +130,8 @@ const bankName = ref('');
 const transferReference = ref('');
 const transferVerified = ref(false);
 const saleNotes = ref('');
+
+// Estado operativo / offline
 const lastScanNotice = ref('');
 const statusBanner = ref('');
 const isOnline = ref(typeof navigator !== 'undefined' ? navigator.onLine : true);
@@ -96,21 +144,46 @@ const pinModalOpen = ref(false);
 const pinInput = ref('');
 const pinError = ref('');
 const pendingPinAction = ref(null);
-let heartbeatTimer = null;
-
 const ticketSale = ref(null);
-const cutModalOpen = ref(false);
+let heartbeatTimer = null;
+let clockTimer = null;
+
+const nowClock = ref(new Date());
+const liveDateShort = computed(() =>
+    nowClock.value.toLocaleDateString('es-MX', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
+);
+const liveDateLong = computed(() =>
+    nowClock.value.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+);
+const liveTimeText = computed(() =>
+    nowClock.value.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+);
+
+const floatPresets = [0, 500, 1000, 1500, 2000];
+const quickBills = [50, 100, 200, 500, 1000];
 
 const effectiveActiveSession = computed(() => props.activeSession || offlineSession.value);
+const currentLocationName = computed(
+    () => props.posLocations?.find((l) => Number(l.id) === Number(locationId.value))?.name || authUser.value?.location_name || 'Sucursal'
+);
+const currentTerminalLabel = computed(() => {
+    const t = props.terminals?.find((item) => Number(item.id) === Number(terminalId.value));
+    if (t) return `${t.name} (${t.code})`;
+    if (props.activeTerminalName) return `${props.activeTerminalName} (${props.activeTerminalCode || ''})`;
+    return 'Caja Principal';
+});
+const isDeviceBoundHere = computed(
+    () => Boolean(props.boundTerminal && Number(props.boundTerminal.id) === Number(terminalId.value))
+);
+const showManagerSelectors = computed(() => props.canManageTerminals && !isDeviceBoundHere.value);
+
 const effectiveProducts = computed(() => {
     const base = isOnline.value && props.products?.length ? props.products : offlineProducts.value;
     if (!offlinePendingSales.value.length) return base;
-    // Resta ventas locales pendientes de sincronizar al stock descargado
     const soldMap = {};
     for (const s of offlinePendingSales.value) {
         for (const it of s.items || []) {
-            const qtyBase = Number(it.base_quantity || it.quantity || 0);
-            soldMap[it.product_id] = (soldMap[it.product_id] || 0) + qtyBase;
+            soldMap[it.product_id] = (soldMap[it.product_id] || 0) + Number(it.base_quantity || it.quantity || 0);
         }
     }
     return base.map((p) => ({
@@ -119,18 +192,64 @@ const effectiveProducts = computed(() => {
     }));
 });
 
+const allShiftSales = computed(() => [...offlinePendingSales.value, ...(props.recentSales || [])]);
+
+const focusScanner = () => {
+    nextTick(() => {
+        searchInputRef.value?.focus();
+    });
+};
+
+const saveHeldTickets = () => {
+    try {
+        window.localStorage.setItem(HELD_KEY, JSON.stringify(heldTickets.value));
+    } catch {
+        // Ignora cuota
+    }
+};
+
+const loadHeldTickets = () => {
+    try {
+        const raw = window.localStorage.getItem(HELD_KEY);
+        if (raw) heldTickets.value = JSON.parse(raw) || [];
+    } catch {
+        heldTickets.value = [];
+    }
+};
+
+const getOrCreateDeviceUuid = () => {
+    if (typeof window === 'undefined') return makeUuid();
+    let id = window.localStorage.getItem('dulceria_device_uuid');
+    if (!id) {
+        id = makeUuid();
+        window.localStorage.setItem('dulceria_device_uuid', id);
+    }
+    return id;
+};
+
+const bindThisDevice = () => {
+    if (!terminalId.value) return;
+    router.post(`/pos/terminals/${terminalId.value}/bind-device`, { device_uuid: getOrCreateDeviceUuid() }, { preserveScroll: true });
+};
+
+const unbindThisDevice = () => {
+    if (!props.boundTerminal) return;
+    router.post(`/pos/terminals/${props.boundTerminal.id}/unbind-device`, {}, { preserveScroll: true });
+};
+
 const changeBranch = () => {
     router.get('/pos', { location_id: locationId.value || undefined }, { preserveState: false });
 };
 
 const changeTerminal = () => {
-    router.get(
-        '/pos',
-        { location_id: locationId.value || undefined, terminal_id: terminalId.value || undefined },
-        { preserveState: false }
-    );
+    router.get('/pos', { location_id: locationId.value || undefined, terminal_id: terminalId.value || undefined }, { preserveState: false });
 };
 
+const doLogout = () => {
+    router.post('/logout');
+};
+
+// --------- Heartbeat & Offline Sync ---------
 const sendHeartbeat = async () => {
     if (!navigator.onLine || !terminalId.value) return;
     try {
@@ -140,7 +259,7 @@ const sendHeartbeat = async () => {
             body: JSON.stringify({
                 pos_terminal_id: Number(terminalId.value),
                 pending_sync_count: offlinePendingSales.value.length,
-                app_version: 'pwa-4c',
+                app_version: 'pos-v5',
             }),
         });
     } catch {
@@ -179,9 +298,9 @@ const runManualSync = async () => {
         offlinePendingSales.value = snap.pendingSales || [];
         if (result.syncedCount > 0) {
             offlineSession.value = null;
-            statusBanner.value = `Sincronización completa: ${result.syncedCount} registro(s) enviado(s).`;
+            statusBanner.value = `Sincronizado: ${result.syncedCount} registro(s).`;
             if (result.discrepancies?.length) {
-                statusBanner.value += ` Aviso: ${result.discrepancies.join(' | ')}`;
+                statusBanner.value += ` • Aviso: ${result.discrepancies.join(' | ')}`;
             }
             router.reload({ preserveScroll: true });
         }
@@ -202,23 +321,294 @@ const handleOffline = () => {
     isOnline.value = false;
 };
 
-onMounted(async () => {
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    const snap = await loadBranchSnapshot();
-    offlineProducts.value = snap.products || [];
-    offlinePendingSales.value = snap.pendingSales || [];
-    await refreshBootstrapCache();
-    await sendHeartbeat();
-    heartbeatTimer = setInterval(sendHeartbeat, 45000);
+// --------- Catálogo y Carrito ---------
+const searchMatches = computed(() => {
+    const q = search.value.trim().toLowerCase();
+    if (!q) return [];
+    return effectiveProducts.value
+        .filter(
+            (p) =>
+                p.name.toLowerCase().includes(q) ||
+                p.sku.toLowerCase().includes(q) ||
+                p.presentations.some((pr) => (pr.barcode || '').toLowerCase().includes(q))
+        )
+        .slice(0, 8);
 });
 
-onUnmounted(() => {
-    window.removeEventListener('online', handleOnline);
-    window.removeEventListener('offline', handleOffline);
-    if (heartbeatTimer) clearInterval(heartbeatTimer);
+const catalogFiltered = computed(() => {
+    const q = catalogQuery.value.trim().toLowerCase();
+    if (!q) return effectiveProducts.value;
+    return effectiveProducts.value.filter(
+        (p) =>
+            p.name.toLowerCase().includes(q) ||
+            p.sku.toLowerCase().includes(q) ||
+            p.presentations.some((pr) => (pr.barcode || '').toLowerCase().includes(q))
+    );
 });
 
+const getSelectedPresentation = (product) => {
+    const id = selectedPresentationByProduct[product.id];
+    return product.presentations.find((p) => p.id === id) || product.presentations[0];
+};
+
+const resolvePrice = (presentation, tier = null) => {
+    const t = tier || priceTier.value;
+    if (t === 'wholesale') return Number(presentation.price_wholesale);
+    if (t === 'zone') return Number(presentation.price_zone);
+    return Number(presentation.price_public);
+};
+
+const onCustomerChange = () => {
+    const c = props.customers.find((item) => Number(item.id) === Number(customerId.value));
+    priceTier.value = c?.price_tier || 'public';
+    cart.value.forEach((item) => {
+        const prod = effectiveProducts.value.find((p) => p.id === item.product_id);
+        const pres = prod?.presentations.find((pr) => pr.id === item.presentation_id);
+        if (pres) item.unit_price = resolvePrice(pres);
+    });
+};
+
+const addToCart = (product, presentation = null) => {
+    const pres = presentation || getSelectedPresentation(product);
+    if (!pres) return;
+
+    const unitPrice = resolvePrice(pres);
+    const existingIdx = cart.value.findIndex(
+        (i) => i.product_id === product.id && i.presentation_id === pres.id
+    );
+    if (existingIdx >= 0) {
+        cart.value[existingIdx].quantity += 1;
+        selectedRowIdx.value = existingIdx;
+    } else {
+        cart.value.push({
+            product_id: product.id,
+            sku: product.sku,
+            product_name: product.name,
+            presentation_id: pres.id,
+            presentation_name: pres.name,
+            presentations: product.presentations,
+            unit_price: unitPrice,
+            quantity: 1,
+        });
+        selectedRowIdx.value = cart.value.length - 1;
+    }
+    tenderedAmount.value = cartTotal.value;
+    lastScanNotice.value = `+1 ${product.name} (${pres.name})`;
+    search.value = '';
+};
+
+const changeRowPresentation = (item, presentationId) => {
+    const pres = (item.presentations || []).find((pr) => Number(pr.id) === Number(presentationId));
+    if (!pres) return;
+    item.presentation_id = pres.id;
+    item.presentation_name = pres.name;
+    item.unit_price = resolvePrice(pres);
+    if (paymentMethod.value === 'cash') tenderedAmount.value = cartTotal.value;
+};
+
+const submitSearchBar = () => {
+    const clean = search.value.trim();
+    if (!clean) return;
+    handleScan(clean);
+};
+
+const handleScan = (code) => {
+    const clean = (code || '').trim();
+    if (!clean) return;
+
+    // Si está abierto el verificador de precio (F3), consulta ahí sin agregar al ticket
+    if (priceModalOpen.value) {
+        runPriceCheck(clean);
+        return;
+    }
+    // Si está abierto el localizador (F4), busca ahí
+    if (locatorModalOpen.value) {
+        locatorQuery.value = clean;
+        runLocatorSearch();
+        return;
+    }
+
+    for (const p of effectiveProducts.value) {
+        const pres =
+            p.presentations.find((pr) => pr.barcode === clean) ||
+            (p.sku.toUpperCase() === clean.toUpperCase() ? p.presentations[0] : null);
+        if (pres) {
+            addToCart(p, pres);
+            return;
+        }
+    }
+
+    if (searchMatches.value.length === 1) {
+        addToCart(searchMatches.value[0]);
+        return;
+    }
+
+    lastScanNotice.value = `No encontrado: "${clean}"`;
+};
+
+useBarcodeScanner((code) => {
+    if (effectiveActiveSession.value) {
+        handleScan(code);
+    }
+});
+
+const cartTotal = computed(() =>
+    cart.value.reduce((sum, item) => sum + item.quantity * item.unit_price, 0)
+);
+const cartUnitsCount = computed(() =>
+    cart.value.reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+);
+
+watch(cartTotal, (val) => {
+    if (paymentMethod.value === 'cash' && tenderedAmount.value < val) {
+        tenderedAmount.value = Number(val.toFixed(2));
+    }
+});
+
+const changeAmount = computed(() => {
+    if (paymentMethod.value === 'cash') {
+        return Math.max(0, Number(tenderedAmount.value || 0) - cartTotal.value);
+    }
+    if (paymentMethod.value === 'mixed') {
+        const nonCash = Number(cardAmount.value || 0) + Number(transferAmount.value || 0);
+        return Math.max(0, Number(tenderedAmount.value || 0) + nonCash - cartTotal.value);
+    }
+    return 0;
+});
+
+const willOpenDrawer = computed(
+    () => paymentMethod.value === 'cash' || (paymentMethod.value === 'mixed' && Number(tenderedAmount.value || 0) > 0)
+);
+
+// --------- Cuentas en Espera (F6) ---------
+const holdCurrentTicket = () => {
+    if (!cart.value.length) {
+        statusBanner.value = 'No hay artículos en el ticket actual para dejar en espera.';
+        return;
+    }
+    const label = customerId.value
+        ? props.customers.find((c) => Number(c.id) === Number(customerId.value))?.name || `Cliente #${heldTickets.value.length + 1}`
+        : `Espera #${heldTickets.value.length + 1}`;
+    heldTickets.value.push({
+        id: makeUuid(),
+        label,
+        time: nowClock.value.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }),
+        customer_id: customerId.value,
+        price_tier: priceTier.value,
+        total: cartTotal.value,
+        count: cartUnitsCount.value,
+        items: JSON.parse(JSON.stringify(cart.value)),
+    });
+    saveHeldTickets();
+    resetCartAndPayment();
+    statusBanner.value = `Cuenta "${label}" guardada en espera. Puedes atender al siguiente cliente.`;
+    focusScanner();
+};
+
+const resumeHeldTicket = (heldId) => {
+    const idx = heldTickets.value.findIndex((h) => h.id === heldId);
+    if (idx < 0) return;
+    // Si hay ticket actual con cosas, ponerlo en espera automáticamente
+    if (cart.value.length) {
+        holdCurrentTicket();
+    }
+    const [resumed] = heldTickets.value.splice(idx, 1);
+    saveHeldTickets();
+    customerId.value = resumed.customer_id || '';
+    priceTier.value = resumed.price_tier || 'public';
+    cart.value = resumed.items || [];
+    tenderedAmount.value = cartTotal.value;
+    selectedRowIdx.value = cart.value.length ? cart.value.length - 1 : -1;
+    statusBanner.value = `Retomando cuenta "${resumed.label}".`;
+    focusScanner();
+};
+
+const discardHeldTicket = (heldId) => {
+    heldTickets.value = heldTickets.value.filter((h) => h.id !== heldId);
+    saveHeldTickets();
+};
+
+// --------- Verificador de Precio (F3) ---------
+const openPriceChecker = () => {
+    closeAllFunctionModals();
+    priceQuery.value = '';
+    priceMatch.value = null;
+    priceModalOpen.value = true;
+};
+
+const runPriceCheck = (codeOverride = null) => {
+    const q = (codeOverride ?? priceQuery.value).trim().toLowerCase();
+    if (!q) return;
+    priceQuery.value = codeOverride ?? priceQuery.value;
+    const found = effectiveProducts.value.find(
+        (p) =>
+            p.presentations.some((pr) => (pr.barcode || '').toLowerCase() === q) ||
+            p.sku.toLowerCase() === q ||
+            p.name.toLowerCase().includes(q)
+    );
+    priceMatch.value = found || 'not_found';
+};
+
+// --------- Ubicación y Stock en Otras Sucursales (F4) ---------
+const openLocator = () => {
+    closeAllFunctionModals();
+    locatorModalOpen.value = true;
+    runLocatorSearch();
+};
+
+const runLocatorSearch = async () => {
+    const q = locatorQuery.value.trim();
+    if (!navigator.onLine) {
+        locatorResults.value = effectiveProducts.value
+            .filter(
+                (p) =>
+                    !q ||
+                    p.name.toLowerCase().includes(q.toLowerCase()) ||
+                    p.sku.toLowerCase().includes(q.toLowerCase()) ||
+                    p.presentations.some((pr) => (pr.barcode || '').toLowerCase().includes(q.toLowerCase()))
+            )
+            .slice(0, 15)
+            .map((p) => ({
+                ...p,
+                branches: [
+                    {
+                        location_id: Number(locationId.value),
+                        name: currentLocationName.value,
+                        is_current: true,
+                        available_quantity: p.available_base_stock,
+                        aisle_location: p.aisle_location,
+                    },
+                ],
+            }));
+        return;
+    }
+
+    locatorLoading.value = true;
+    try {
+        const res = await fetch(
+            `/pos/product-lookup?q=${encodeURIComponent(q)}&location_id=${locationId.value || ''}`,
+            { headers: { Accept: 'application/json' } }
+        );
+        if (res.ok) {
+            const data = await res.json();
+            locatorResults.value = data.items || [];
+        }
+    } finally {
+        locatorLoading.value = false;
+    }
+};
+
+const closeAllFunctionModals = () => {
+    menuModalOpen.value = false;
+    priceModalOpen.value = false;
+    locatorModalOpen.value = false;
+    salesModalOpen.value = false;
+    catalogModalOpen.value = false;
+    cutsModalOpen.value = false;
+    cutModalOpen.value = false;
+};
+
+// --------- Apertura / Cierre de Turno ---------
 const openForm = useForm({
     location_id: props.selectedLocationId,
     pos_terminal_id: props.selectedTerminalId,
@@ -239,9 +629,9 @@ const executeOpenSession = async (opts = {}) => {
             client_uuid: uuid,
             id: null,
             location_id: Number(locationId.value),
-            location_name: props.posLocations.find((l) => l.id === Number(locationId.value))?.name || 'Sucursal',
+            location_name: currentLocationName.value,
             pos_terminal_id: terminalId.value ? Number(terminalId.value) : null,
-            terminal_name: props.terminals.find((t) => t.id === Number(terminalId.value))?.name || 'Caja Local',
+            terminal_name: currentTerminalLabel.value,
             parent_session_id: parentId,
             session_mode: mode,
             is_contingency: mode === 'mobile_backup',
@@ -256,7 +646,8 @@ const executeOpenSession = async (opts = {}) => {
         };
         await queueOfflinePosSession(localSession);
         offlineSession.value = localSession;
-        statusBanner.value = 'Turno abierto en modo OFFLINE. Se sincronizará automáticamente al volver internet.';
+        statusBanner.value = 'Turno abierto en modo OFFLINE. Se sincronizará al volver internet.';
+        focusScanner();
         return;
     }
 
@@ -267,7 +658,10 @@ const executeOpenSession = async (opts = {}) => {
     openForm.client_uuid = uuid;
     openForm.post('/pos/open', {
         preserveScroll: true,
-        onSuccess: () => sendHeartbeat(),
+        onSuccess: () => {
+            sendHeartbeat();
+            focusScanner();
+        },
     });
 };
 
@@ -285,7 +679,7 @@ const submitOpenSession = async (opts = {}) => {
 const confirmOfflinePin = async () => {
     const ok = await verifyOfflinePinLocally(pinInput.value);
     if (!ok) {
-        pinError.value = 'PIN offline incorrecto (verifica haber iniciado sesión con red antes).';
+        pinError.value = 'PIN offline incorrecto.';
         return;
     }
     pinModalOpen.value = false;
@@ -300,6 +694,7 @@ const closeForm = useForm({
 });
 
 const openCutModal = () => {
+    closeAllFunctionModals();
     closeForm.closing_counted_amount = effectiveActiveSession.value?.expected_cash_amount || 0;
     closeForm.notes = '';
     cutModalOpen.value = true;
@@ -319,7 +714,7 @@ const submitCloseSession = async () => {
         });
         offlineSession.value = null;
         cutModalOpen.value = false;
-        statusBanner.value = 'Corte Z guardado en cola offline. Se sincronizará al volver internet.';
+        statusBanner.value = 'Corte Z guardado en cola offline.';
         return;
     }
 
@@ -332,98 +727,11 @@ const submitCloseSession = async () => {
     });
 };
 
-const filteredProducts = computed(() => {
-    const q = search.value.trim().toLowerCase();
-    if (!q) return effectiveProducts.value;
-    return effectiveProducts.value.filter(
-        (p) =>
-            p.name.toLowerCase().includes(q) ||
-            p.sku.toLowerCase().includes(q) ||
-            p.presentations.some((pr) => (pr.barcode || '').toLowerCase().includes(q))
-    );
-});
-
-const getSelectedPresentation = (product) => {
-    const id = selectedPresentationByProduct[product.id];
-    return product.presentations.find((p) => p.id === id) || product.presentations[0];
-};
-
-const resolvePrice = (presentation) => {
-    if (priceTier.value === 'wholesale') return Number(presentation.price_wholesale);
-    if (priceTier.value === 'zone') return Number(presentation.price_zone);
-    return Number(presentation.price_public);
-};
-
-const onCustomerChange = () => {
-    const c = props.customers.find((item) => Number(item.id) === Number(customerId.value));
-    priceTier.value = c?.price_tier || 'public';
-    cart.value.forEach((item) => {
-        const prod = props.products.find((p) => p.id === item.product_id);
-        const pres = prod?.presentations.find((pr) => pr.id === item.presentation_id);
-        if (pres) item.unit_price = resolvePrice(pres);
-    });
-};
-
-const addToCart = (product, presentation = null) => {
-    const pres = presentation || getSelectedPresentation(product);
-    if (!pres) return;
-
-    const unitPrice = resolvePrice(pres);
-    const existing = cart.value.find(
-        (i) => i.product_id === product.id && i.presentation_id === pres.id
-    );
-    if (existing) {
-        existing.quantity += 1;
-    } else {
-        cart.value.push({
-            product_id: product.id,
-            product_name: product.name,
-            presentation_id: pres.id,
-            presentation_name: pres.name,
-            unit_price: unitPrice,
-            quantity: 1,
-        });
-    }
-    tenderedAmount.value = cartTotal.value;
-};
-
-const handleScan = (code) => {
-    const clean = (code || '').trim();
-    if (!clean) return;
-    for (const p of props.products) {
-        const pres =
-            p.presentations.find((pr) => pr.barcode === clean) ||
-            (p.sku.toUpperCase() === clean.toUpperCase() ? p.presentations[0] : null);
-        if (pres) {
-            addToCart(p, pres);
-            lastScanNotice.value = `+1 ${p.name} (${pres.name}) agregado al ticket.`;
-            return;
-        }
-    }
-    search.value = clean;
-};
-
-useBarcodeScanner((code) => {
-    if (activeTab.value === 'pos' && effectiveActiveSession.value) {
-        handleScan(code);
-    }
-});
-
-const cartTotal = computed(() =>
-    cart.value.reduce((sum, item) => sum + item.quantity * item.unit_price, 0)
+const cutDifferencePreview = computed(() =>
+    Number(closeForm.closing_counted_amount || 0) - Number(effectiveActiveSession.value?.expected_cash_amount || 0)
 );
 
-const changeAmount = computed(() => {
-    if (paymentMethod.value === 'cash') {
-        return Math.max(0, Number(tenderedAmount.value || 0) - cartTotal.value);
-    }
-    if (paymentMethod.value === 'mixed') {
-        const nonCash = Number(cardAmount.value || 0) + Number(transferAmount.value || 0);
-        return Math.max(0, Number(tenderedAmount.value || 0) + nonCash - cartTotal.value);
-    }
-    return 0;
-});
-
+// --------- Cobro ---------
 const saleForm = useForm({
     pos_session_id: null,
     client_uuid: null,
@@ -445,6 +753,7 @@ const saleForm = useForm({
 
 const resetCartAndPayment = () => {
     cart.value = [];
+    selectedRowIdx.value = -1;
     customerId.value = '';
     priceTier.value = 'public';
     paymentMethod.value = 'cash';
@@ -534,13 +843,14 @@ const submitSale = async () => {
             offlineSession.value.expected_cash_amount += cashNet;
         }
 
-        statusBanner.value = `Venta ${localFolio} guardada OFFLINE (Cajón: ${cashNet > 0 ? 'ABRIR' : 'NO abrir'}).`;
+        statusBanner.value = `Venta ${localFolio} guardada OFFLINE • Cajón: ${cashNet > 0 ? 'ABRIR' : 'No abrir'}`;
         resetCartAndPayment();
         await dispatchTicketAndDrawer(localSale, {
             onBrowserFallback: (sale) => {
                 ticketSale.value = sale;
             },
         });
+        focusScanner();
         return;
     }
 
@@ -574,304 +884,594 @@ const submitSale = async () => {
             resetCartAndPayment();
             const latest = props.recentSales?.[0];
             if (latest) {
+                statusBanner.value = `Venta ${latest.folio} cobrada • Cambio: ${money(latest.change_amount)} • Cajón: ${latest.should_open_drawer ? 'ABRIR' : 'No abrir'}`;
                 await dispatchTicketAndDrawer(latest, {
                     onBrowserFallback: (sale) => {
                         ticketSale.value = sale;
                     },
                 });
             }
+            focusScanner();
         },
     });
 };
 
-const cutDifferencePreview = computed(() =>
-    Number(closeForm.closing_counted_amount || 0) - Number(effectiveActiveSession.value?.expected_cash_amount || 0)
-);
+// --------- Atajos de teclado F1–F12 (estilo OXXO / Farmacias Guadalajara) ---------
+const handleHotkeys = (e) => {
+    if (e.key === 'Escape') {
+        closeAllFunctionModals();
+        scannerOpen.value = false;
+        pinModalOpen.value = false;
+        focusScanner();
+        return;
+    }
+
+    if (!effectiveActiveSession.value) return;
+
+    if (e.key === 'F1') {
+        e.preventDefault();
+        menuModalOpen.value = !menuModalOpen.value;
+    } else if (e.key === 'F2') {
+        e.preventDefault();
+        closeAllFunctionModals();
+        focusScanner();
+    } else if (e.key === 'F3') {
+        e.preventDefault();
+        openPriceChecker();
+    } else if (e.key === 'F4') {
+        e.preventDefault();
+        openLocator();
+    } else if (e.key === 'F6') {
+        e.preventDefault();
+        holdCurrentTicket();
+    } else if (e.key === 'F8') {
+        e.preventDefault();
+        closeAllFunctionModals();
+        salesModalOpen.value = true;
+    } else if (e.key === 'F9') {
+        e.preventDefault();
+        closeAllFunctionModals();
+        catalogModalOpen.value = true;
+    } else if (e.key === 'F10') {
+        e.preventDefault();
+        openCutModal();
+    } else if (e.key === 'F12') {
+        e.preventDefault();
+        if (cart.value.length && !saleForm.processing) submitSale();
+    } else if (e.key === 'ArrowDown' && document.activeElement?.tagName !== 'INPUT' && cart.value.length) {
+        e.preventDefault();
+        selectedRowIdx.value = Math.min(cart.value.length - 1, selectedRowIdx.value + 1);
+    } else if (e.key === 'ArrowUp' && document.activeElement?.tagName !== 'INPUT' && cart.value.length) {
+        e.preventDefault();
+        selectedRowIdx.value = Math.max(0, selectedRowIdx.value - 1);
+    } else if (e.key === 'Delete' && document.activeElement?.tagName !== 'INPUT' && selectedRowIdx.value >= 0) {
+        cart.value.splice(selectedRowIdx.value, 1);
+        selectedRowIdx.value = Math.min(selectedRowIdx.value, cart.value.length - 1);
+    }
+};
+
+onMounted(async () => {
+    loadHeldTickets();
+    clockTimer = setInterval(() => {
+        nowClock.value = new Date();
+    }, 1000);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('keydown', handleHotkeys);
+
+    const snap = await loadBranchSnapshot();
+    offlineProducts.value = snap.products || [];
+    offlinePendingSales.value = snap.pendingSales || [];
+    await refreshBootstrapCache();
+    await sendHeartbeat();
+    heartbeatTimer = setInterval(sendHeartbeat, 45000);
+    if (effectiveActiveSession.value) focusScanner();
+});
+
+onUnmounted(() => {
+    window.removeEventListener('online', handleOnline);
+    window.removeEventListener('offline', handleOffline);
+    window.removeEventListener('keydown', handleHotkeys);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (clockTimer) clearInterval(clockTimer);
+});
 
 const money = (v) =>
     new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(Number(v || 0));
+
+const functionTiles = computed(() => [
+    { key: 'F2', label: 'Escáner / Buscar', desc: 'Enfoca lector o buscador', icon: ScanBarcode, color: 'text-violet-600 bg-violet-50', action: () => { closeAllFunctionModals(); focusScanner(); } },
+    { key: 'F3', label: 'Consultar Precio', desc: 'Precio sin agregar al ticket', icon: Tag, color: 'text-emerald-600 bg-emerald-50', action: openPriceChecker },
+    { key: 'F4', label: 'Ubicación / Sucursales', desc: 'Pasillo y stock en otras tiendas', icon: MapPin, color: 'text-sky-600 bg-sky-50', action: openLocator },
+    { key: 'F6', label: 'Dejar en Espera', desc: `Estacionar cuenta (${heldTickets.value.length})`, icon: PauseCircle, color: 'text-amber-600 bg-amber-50', action: () => { closeAllFunctionModals(); holdCurrentTicket(); } },
+    { key: 'F8', label: 'Tickets del Turno', desc: `Reimprimir o WhatsApp (${allShiftSales.value.length})`, icon: Receipt, color: 'text-indigo-600 bg-indigo-50', action: () => { closeAllFunctionModals(); salesModalOpen.value = true; } },
+    { key: 'F9', label: 'Catálogo Rápido', desc: 'Productos sin código de barras', icon: Grid3X3, color: 'text-fuchsia-600 bg-fuchsia-50', action: () => { closeAllFunctionModals(); catalogModalOpen.value = true; } },
+    { key: 'F10', label: 'Corte X / Cerrar (Z)', desc: 'Arqueo en vivo y cierre', icon: Calculator, color: 'text-slate-700 bg-slate-100', action: openCutModal },
+    { key: 'CAM', label: 'Cámara Escáner', desc: 'Plan B con tablet o celular', icon: Camera, color: 'text-rose-600 bg-rose-50', action: () => { closeAllFunctionModals(); scannerOpen.value = true; } },
+    { key: 'HIST', label: 'Cortes Z Anteriores', desc: `${props.closedSessions.length} registros`, icon: History, color: 'text-slate-600 bg-slate-100', action: () => { closeAllFunctionModals(); cutsModalOpen.value = true; } },
+]);
 </script>
 
 <template>
-    <Head title="Punto de Venta (POS) Matriz y Sucursales" />
+    <Head title="Caja POS — Dulcería ERP" />
 
-    <AppLayout>
-        <template #header>
-            <div>
-                <h1 class="text-lg font-bold text-slate-900">Punto de Venta (POS) — Matriz y Sucursales</h1>
-                <p class="text-xs text-slate-500">Lector USB automático • Venta por caja y pieza • Cortes X / Z y tickets térmicos</p>
-            </div>
-        </template>
-
-        <!-- Aviso de estado / sincronización -->
-        <div v-if="statusBanner" class="rounded-xl border border-violet-200 bg-violet-50 px-4 py-2.5 text-xs font-semibold text-violet-900 flex items-center justify-between gap-2">
-            <span>{{ statusBanner }}</span>
-            <button type="button" class="text-violet-600 hover:text-violet-900" @click="statusBanner = ''">
-                <X class="h-4 w-4" />
-            </button>
-        </div>
-
-        <!-- Detección automática de turno abierto en otra terminal (Contingencia móvil/luz) -->
-        <section
-            v-if="!effectiveActiveSession && !consultOnly && props.otherOpenUserSessions.length"
-            class="rounded-2xl border-2 border-violet-400 bg-violet-50 p-4 flex flex-wrap items-center justify-between gap-3"
-        >
-            <div class="flex items-start gap-2.5 text-xs text-violet-950">
-                <ShieldAlert class="h-5 w-5 text-violet-700 shrink-0 mt-0.5" />
-                <div>
-                    <p class="font-bold">Tienes un turno abierto en {{ props.otherOpenUserSessions[0].terminal_name }} ({{ props.otherOpenUserSessions[0].location_name }})</p>
-                    <p class="text-violet-800">
-                        Si se fue la luz o internet en esa PC, inicia un <strong>turno móvil de respaldo vinculado</strong> para no mezclar posibles ventas offline pendientes.
+    <!-- SHELL DE PANTALLA COMPLETA DEDICADA A LA CAJA (SIN MENÚ LATERAL) -->
+    <div class="h-screen w-screen flex flex-col bg-slate-100 text-slate-900 overflow-hidden">
+        <!-- BARRA SUPERIOR OSCURA COMPACTA -->
+        <header class="shrink-0 h-14 bg-slate-950 text-white px-3 sm:px-5 flex items-center justify-between gap-3 border-b border-slate-800">
+            <div class="flex items-center gap-3 min-w-0">
+                <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-600 shadow">
+                    <Boxes class="h-5 w-5 text-white" />
+                </div>
+                <div class="min-w-0 leading-tight">
+                    <p class="text-sm font-extrabold tracking-tight truncate">Dulcería ERP</p>
+                    <p class="text-[11px] text-violet-300 truncate flex items-center gap-1.5">
+                        <span>{{ currentLocationName }}</span>
+                        <span class="text-slate-600">•</span>
+                        <span class="text-slate-300 font-semibold">{{ currentTerminalLabel }}</span>
                     </p>
                 </div>
             </div>
-            <div class="flex flex-wrap gap-2">
-                <button
-                    type="button"
-                    class="rounded-xl bg-violet-600 hover:bg-violet-700 px-3.5 py-2 text-xs font-bold text-white"
-                    @click="submitOpenSession({ session_mode: 'mobile_backup', parent_session_id: props.otherOpenUserSessions[0].id })"
-                >
-                    Iniciar Turno Móvil de Respaldo
-                </button>
-                <button
-                    type="button"
-                    class="rounded-xl border border-violet-300 bg-white px-3.5 py-2 text-xs font-semibold text-violet-900"
-                    @click="consultOnly = true"
-                >
-                    Solo consultar
-                </button>
+
+            <!-- Reloj en vivo -->
+            <div class="hidden md:flex items-center gap-2 rounded-xl bg-slate-900 border border-slate-800 px-3.5 py-1.5 text-xs">
+                <Clock class="h-3.5 w-3.5 text-violet-400" />
+                <span class="capitalize text-slate-300">{{ liveDateShort }}</span>
+                <span class="text-slate-600">•</span>
+                <strong class="font-mono text-white">{{ liveTimeText }}</strong>
             </div>
-        </section>
 
-        <!-- Barra superior de Sucursal, Terminal, Estado de Caja y Tabs -->
-        <section class="rounded-2xl border border-slate-200 bg-white p-4 flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-2.5">
-                <div class="flex items-center gap-1.5">
-                    <Store class="h-4 w-4 text-violet-600" />
-                    <select v-model="locationId" class="rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold bg-white" @change="changeBranch">
-                        <option v-for="loc in props.posLocations" :key="loc.id" :value="loc.id">
-                            {{ loc.name }}
-                        </option>
-                    </select>
-                </div>
-
-                <div v-if="props.terminals.length" class="flex items-center gap-1.5">
-                    <Monitor class="h-4 w-4 text-slate-500" />
-                    <select v-model="terminalId" class="rounded-xl border border-slate-300 px-2.5 py-2 text-xs font-semibold bg-white" @change="changeTerminal">
-                        <option v-for="t in props.terminals" :key="t.id" :value="t.id">
-                            {{ t.name }}{{ t.is_backup ? ' (Respaldo)' : '' }}
-                        </option>
-                    </select>
-                </div>
-
+            <div class="flex items-center gap-2 shrink-0">
                 <span
-                    class="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold"
-                    :class="effectiveActiveSession ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'"
+                    class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold"
+                    :class="isOnline ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/25 text-amber-200'"
                 >
-                    <Unlock v-if="effectiveActiveSession" class="h-3.5 w-3.5" />
-                    <Lock v-else class="h-3.5 w-3.5" />
-                    {{ effectiveActiveSession ? `Caja Abierta (${effectiveActiveSession.terminal_name || effectiveActiveSession.opened_at})` : 'Caja Cerrada' }}
+                    <Wifi v-if="isOnline" class="h-3.5 w-3.5" />
+                    <WifiOff v-else class="h-3.5 w-3.5" />
+                    <span class="hidden sm:inline">{{ isOnline ? 'En línea' : 'Offline' }}</span>
                 </span>
 
                 <button
                     v-if="offlinePendingSales.length && isOnline"
                     type="button"
                     :disabled="isSyncing"
-                    class="inline-flex items-center gap-1 rounded-full bg-amber-500 hover:bg-amber-600 px-3 py-1 text-xs font-bold text-white"
+                    class="inline-flex items-center gap-1 rounded-full bg-amber-500 hover:bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-slate-950"
                     @click="runManualSync"
                 >
                     <RefreshCw class="h-3 w-3" :class="isSyncing ? 'animate-spin' : ''" />
-                    Sincronizar ({{ offlinePendingSales.length }})
+                    Sync {{ offlinePendingSales.length }}
                 </button>
-            </div>
 
-            <div class="flex flex-wrap items-center gap-2">
-                <button
-                    type="button"
-                    class="rounded-xl px-3.5 py-2 text-xs font-semibold transition"
-                    :class="activeTab === 'pos' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'"
-                    @click="activeTab = 'pos'"
+                <span class="hidden lg:inline text-[11px] text-slate-400 max-w-[140px] truncate">{{ authUser?.name }}</span>
+
+                <Link
+                    v-if="!isCashierOnly"
+                    :href="backPanelHref"
+                    class="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200"
                 >
-                    Caja / Cobrar
-                </button>
-                <button
-                    type="button"
-                    class="rounded-xl px-3.5 py-2 text-xs font-semibold transition"
-                    :class="activeTab === 'sales' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'"
-                    @click="activeTab = 'sales'"
-                >
-                    Tickets del Turno ({{ props.recentSales.length + offlinePendingSales.length }})
-                </button>
-                <button
-                    type="button"
-                    class="rounded-xl px-3.5 py-2 text-xs font-semibold transition"
-                    :class="activeTab === 'cuts' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'"
-                    @click="activeTab = 'cuts'"
-                >
-                    Cortes Z ({{ props.closedSessions.length }})
-                </button>
+                    <ArrowLeft class="h-3.5 w-3.5" />
+                    <span class="hidden sm:inline">Panel</span>
+                </Link>
 
                 <button
                     v-if="effectiveActiveSession"
                     type="button"
-                    class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                    class="inline-flex items-center gap-1 rounded-xl bg-rose-600/90 hover:bg-rose-500 px-2.5 py-1.5 text-[11px] font-bold text-white"
                     @click="openCutModal"
                 >
-                    <Calculator class="h-3.5 w-3.5" /> Corte X / Cerrar Caja (Z)
+                    <Calculator class="h-3.5 w-3.5" />
+                    <span class="hidden sm:inline">Cerrar Caja</span>
+                </button>
+
+                <button
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300"
+                    title="Cerrar sesión"
+                    @click="doLogout"
+                >
+                    <LogOut class="h-3.5 w-3.5" />
                 </button>
             </div>
-        </section>
+        </header>
 
-        <!-- Apertura de caja si está cerrada -->
-        <section v-if="!effectiveActiveSession && activeTab === 'pos'" class="max-w-md mx-auto rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
-            <div class="text-center space-y-1">
-                <Unlock class="h-8 w-8 text-violet-600 mx-auto" />
-                <h2 class="text-base font-bold text-slate-900">Abrir Turno de Caja</h2>
-                <p class="text-xs text-slate-500">Registra el fondo inicial en efectivo para comenzar a cobrar en esta terminal.</p>
-            </div>
-            <form class="space-y-3" @submit.prevent="submitOpenSession()">
-                <div>
-                    <label class="block text-xs font-semibold text-slate-700 mb-1">Fondo inicial de caja ($)</label>
-                    <input v-model.number="openForm.opening_amount" type="number" step="0.01" min="0" required class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-base font-bold" />
-                </div>
-                <div>
-                    <label class="block text-xs font-semibold text-slate-700 mb-1">Notas de apertura</label>
-                    <input v-model="openForm.notes" type="text" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-                </div>
-                <button type="submit" :disabled="openForm.processing" class="w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-bold text-white hover:bg-violet-700">
-                    {{ isOnline ? 'Iniciar Turno de Caja' : 'Abrir Turno Offline (PIN)' }}
-                </button>
-            </form>
-        </section>
+        <!-- AVISO GLOBAL OFFLINE / ESTADO -->
+        <div
+            v-if="!isOnline"
+            class="shrink-0 bg-amber-500 text-slate-950 px-4 py-1.5 text-[11px] font-bold flex items-center justify-center gap-2"
+        >
+            <WifiOff class="h-3.5 w-3.5" />
+            MODO OFFLINE ACTIVO — Tus ventas se guardan localmente y se sincronizarán al volver internet.
+        </div>
 
-        <!-- TAB 1: PUNTO DE VENTA ACTIVO -->
-        <div v-else-if="activeTab === 'pos' && effectiveActiveSession" class="grid gap-5 lg:grid-cols-12 items-start">
-            <!-- Catálogo con stock real de la sucursal -->
-            <section class="lg:col-span-7 space-y-4">
-                <div v-if="lastScanNotice" class="rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-semibold text-violet-900 flex items-center gap-2">
-                    <ScanBarcode class="h-4 w-4 text-violet-600" />
-                    {{ lastScanNotice }}
-                </div>
+        <div
+            v-if="statusBanner"
+            class="shrink-0 bg-violet-700 text-white px-4 py-1.5 text-xs font-semibold flex items-center justify-between gap-2"
+        >
+            <span>{{ statusBanner }}</span>
+            <button type="button" class="text-violet-200 hover:text-white" @click="statusBanner = ''">
+                <X class="h-4 w-4" />
+            </button>
+        </div>
 
-                <div class="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
-                    <div class="relative">
-                        <Search class="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                            v-model="search"
-                            type="text"
-                            placeholder="Escanear código con lector USB o escribir nombre / SKU..."
-                            class="w-full rounded-xl border border-slate-300 pl-9 pr-14 py-2.5 text-sm"
-                        />
-                        <button v-if="search" type="button" class="absolute right-9 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600" @click="search = ''">
-                            <X class="h-4 w-4" />
+        <!-- ========================================================== -->
+        <!-- VISTA 1: PANTALLA DE INICIO DE TURNO (CAJA CERRADA)        -->
+        <!-- ========================================================== -->
+        <main
+            v-if="!effectiveActiveSession"
+            class="flex-1 overflow-y-auto flex items-center justify-center p-4 bg-gradient-to-br from-slate-100 via-violet-50/40 to-slate-200"
+        >
+            <div class="w-full max-w-xl space-y-4">
+                <!-- Contingencia móvil detectada -->
+                <section
+                    v-if="!consultOnly && props.otherOpenUserSessions.length"
+                    class="rounded-2xl border-2 border-violet-500 bg-violet-50 p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm"
+                >
+                    <div class="flex items-start gap-2.5 text-xs text-violet-950">
+                        <ShieldAlert class="h-5 w-5 text-violet-700 shrink-0 mt-0.5" />
+                        <div>
+                            <p class="font-bold">Turno abierto en {{ props.otherOpenUserSessions[0].terminal_name }} ({{ props.otherOpenUserSessions[0].location_name }})</p>
+                            <p class="text-violet-800">Si se fue la luz o internet en esa PC, inicia un turno móvil de respaldo vinculado.</p>
+                        </div>
+                    </div>
+                    <div class="flex gap-2">
+                        <button
+                            type="button"
+                            class="rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-bold text-white"
+                            @click="submitOpenSession({ session_mode: 'mobile_backup', parent_session_id: props.otherOpenUserSessions[0].id })"
+                        >
+                            Iniciar Turno Móvil
                         </button>
-                        <button type="button" title="Escanear con cámara" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-violet-600" @click="scannerOpen = true">
-                            <Camera class="h-4 w-4" />
+                        <button
+                            type="button"
+                            class="rounded-xl border border-violet-300 bg-white px-3 py-2 text-xs font-semibold text-violet-900"
+                            @click="consultOnly = true"
+                        >
+                            Cancelar
                         </button>
                     </div>
+                </section>
 
-                    <div class="grid gap-3 sm:grid-cols-2">
-                        <article v-for="p in filteredProducts" :key="p.id" class="rounded-xl border border-slate-200 p-3.5 space-y-2.5 flex flex-col justify-between">
-                            <div>
-                                <div class="flex justify-between items-start gap-2">
-                                    <h3 class="text-xs font-bold text-slate-900">{{ p.name }}</h3>
-                                    <span
-                                        class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold"
-                                        :class="p.available_base_stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'"
-                                    >
-                                        Sucursal: {{ p.available_base_stock }}
-                                    </span>
+                <div class="rounded-3xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
+                    <div class="bg-gradient-to-br from-slate-900 via-violet-950 to-violet-900 px-6 py-7 text-white text-center space-y-3">
+                        <div class="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-violet-600 shadow-lg shadow-violet-950/60">
+                            <Boxes class="h-9 w-9 text-white" />
+                        </div>
+                        <div>
+                            <p class="text-[11px] uppercase tracking-[0.2em] text-violet-300 font-semibold">Dulcería ERP • Caja Registradora</p>
+                            <h1 class="text-2xl font-extrabold mt-1">¡Hola, {{ authUser?.name || 'Cajero(a)' }}!</h1>
+                        </div>
+                        <div class="inline-flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-white/10 backdrop-blur px-4 py-2 text-xs">
+                            <Clock class="h-4 w-4 text-violet-300" />
+                            <span class="capitalize text-violet-100">{{ liveDateLong }}</span>
+                            <span class="text-violet-400">•</span>
+                            <strong class="font-mono text-sm text-white">{{ liveTimeText }}</strong>
+                        </div>
+                    </div>
+
+                    <div class="p-6 space-y-5">
+                        <div class="rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2.5">
+                                    <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-100 text-violet-700">
+                                        <Monitor class="h-5 w-5" />
+                                    </div>
+                                    <div>
+                                        <p class="text-[10px] uppercase font-bold tracking-wider text-slate-500">Caja identificada en este equipo</p>
+                                        <p class="text-sm font-bold text-slate-900">{{ currentLocationName }} • {{ currentTerminalLabel }}</p>
+                                    </div>
                                 </div>
+                                <span
+                                    class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-bold"
+                                    :class="isDeviceBoundHere ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'"
+                                >
+                                    <Link2 v-if="isDeviceBoundHere" class="h-3 w-3" />
+                                    {{ isDeviceBoundHere ? 'Vinculada' : 'Sin vincular' }}
+                                </span>
+                            </div>
 
-                                <div class="mt-2 flex flex-wrap gap-1.5">
+                            <div v-if="props.canManageTerminals" class="pt-2 border-t border-slate-200 space-y-2">
+                                <div v-if="!isDeviceBoundHere" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                                    <select v-model="locationId" class="rounded-xl border border-slate-300 bg-white px-3 py-2 font-semibold" @change="changeBranch">
+                                        <option v-for="loc in props.posLocations" :key="loc.id" :value="loc.id">{{ loc.name }}</option>
+                                    </select>
+                                    <select v-if="props.terminals.length" v-model="terminalId" class="rounded-xl border border-slate-300 bg-white px-3 py-2 font-semibold" @change="changeTerminal">
+                                        <option v-for="t in props.terminals" :key="t.id" :value="t.id">{{ t.name }} ({{ t.code }})</option>
+                                    </select>
+                                </div>
+                                <div class="flex justify-end">
                                     <button
-                                        v-for="pres in p.presentations"
-                                        :key="pres.id"
+                                        v-if="!isDeviceBoundHere && terminalId"
                                         type="button"
-                                        class="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition"
-                                        :class="getSelectedPresentation(p)?.id === pres.id
-                                            ? 'border-rose-500 bg-rose-50 text-slate-900'
-                                            : 'border-slate-300 bg-white text-slate-700'"
-                                        @click="selectedPresentationByProduct[p.id] = pres.id"
+                                        class="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-[11px] font-semibold text-white"
+                                        @click="bindThisDevice"
                                     >
-                                        <span>{{ pres.name }}</span>
-                                        <Check v-if="getSelectedPresentation(p)?.id === pres.id" class="h-3 w-3 text-rose-500" />
+                                        <Link2 class="h-3.5 w-3.5" /> Vincular esta PC a esta Caja
+                                    </button>
+                                    <button
+                                        v-else-if="isDeviceBoundHere"
+                                        type="button"
+                                        class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700"
+                                        @click="unbindThisDevice"
+                                    >
+                                        <Unlink class="h-3.5 w-3.5" /> Cambiar vinculación
                                     </button>
                                 </div>
                             </div>
+                        </div>
 
-                            <div v-if="getSelectedPresentation(p)" class="flex items-center justify-between pt-2 border-t border-slate-100">
-                                <span class="text-sm font-bold text-violet-700">
-                                    {{ money(resolvePrice(getSelectedPresentation(p))) }}
-                                </span>
+                        <form class="space-y-4" @submit.prevent="submitOpenSession()">
+                            <div class="space-y-2">
+                                <label class="block text-xs font-bold text-slate-700">Fondo inicial en efectivo ($)</label>
+                                <div class="flex flex-wrap gap-1.5">
+                                    <button
+                                        v-for="preset in floatPresets"
+                                        :key="preset"
+                                        type="button"
+                                        class="rounded-xl px-3 py-1.5 text-xs font-bold border transition"
+                                        :class="Number(openForm.opening_amount) === preset ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'"
+                                        @click="openForm.opening_amount = preset"
+                                    >
+                                        {{ money(preset) }}
+                                    </button>
+                                </div>
+                                <input
+                                    v-model.number="openForm.opening_amount"
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    required
+                                    class="w-full rounded-2xl border border-slate-300 px-4 py-3 text-xl font-bold focus:border-violet-600 focus:ring-2 focus:ring-violet-100 outline-none"
+                                />
+                            </div>
+
+                            <button
+                                type="submit"
+                                :disabled="openForm.processing"
+                                class="w-full inline-flex items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 px-6 py-4 text-lg font-extrabold text-white shadow-lg shadow-violet-600/25 transition active:scale-[0.99]"
+                            >
+                                <Play class="h-6 w-6 fill-current" />
+                                {{ isOnline ? 'INICIAR TURNO' : 'INICIAR TURNO OFFLINE (PIN)' }}
+                            </button>
+                        </form>
+
+                        <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 text-[11px] text-slate-500">
+                            <span v-if="authUser?.has_offline_pin" class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-700">
+                                <KeyRound class="h-3 w-3" /> PIN Offline configurado
+                            </span>
+                            <button type="button" class="font-semibold text-violet-700 hover:underline inline-flex items-center gap-1" @click="cutsModalOpen = true">
+                                <History class="h-3.5 w-3.5" /> Cortes Z anteriores ({{ props.closedSessions.length }})
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <!-- ========================================================== -->
+        <!-- VISTA 2: CAJA ACTIVA ESTILO OXXO / FARMACIAS GUADALAJARA   -->
+        <!-- ========================================================== -->
+        <main v-else class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+            <!-- COLUMNA IZQUIERDA (68%): ESCÁNER + ESPERA + TABLA TICKET -->
+            <section class="flex-1 min-w-0 min-h-0 flex flex-col bg-white border-r border-slate-200">
+                <!-- Cuentas en espera (tabs) -->
+                <div v-if="heldTickets.length" class="shrink-0 bg-amber-50 border-b border-amber-200 px-3 py-1.5 flex items-center gap-2 overflow-x-auto">
+                    <span class="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 shrink-0 flex items-center gap-1">
+                        <PauseCircle class="h-3.5 w-3.5" /> En espera:
+                    </span>
+                    <div
+                        v-for="h in heldTickets"
+                        :key="h.id"
+                        class="inline-flex items-center gap-1.5 rounded-lg bg-white border border-amber-300 px-2.5 py-1 text-[11px] shadow-sm shrink-0"
+                    >
+                        <button type="button" class="font-bold text-slate-900 hover:text-violet-700" @click="resumeHeldTicket(h.id)">
+                            {{ h.label }} • {{ h.count }}u • <span class="text-emerald-700">{{ money(h.total) }}</span>
+                        </button>
+                        <button type="button" class="text-slate-400 hover:text-rose-600" title="Descartar" @click="discardHeldTicket(h.id)">
+                            <X class="h-3 w-3" />
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Barra de escáner siempre lista (F2) -->
+                <div class="shrink-0 p-3 bg-slate-50 border-b border-slate-200 relative z-20">
+                    <form class="flex items-center gap-2" @submit.prevent="submitSearchBar">
+                        <div class="relative flex-1">
+                            <ScanBarcode class="h-5 w-5 text-violet-600 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                                ref="searchInputRef"
+                                v-model="search"
+                                type="text"
+                                placeholder="F2 • Escanea código de barras o escribe nombre / SKU..."
+                                class="w-full rounded-xl border-2 border-violet-300 focus:border-violet-600 bg-white pl-11 pr-20 py-3 text-sm sm:text-base font-semibold outline-none shadow-sm"
+                            />
+                            <button
+                                v-if="search"
+                                type="button"
+                                class="absolute right-11 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                                @click="search = ''; focusScanner()"
+                            >
+                                <X class="h-4 w-4" />
+                            </button>
+                            <button
+                                type="button"
+                                title="Escanear con cámara"
+                                class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-violet-700"
+                                @click="scannerOpen = true"
+                            >
+                                <Camera class="h-5 w-5" />
+                            </button>
+
+                            <!-- Autocompletado instantáneo -->
+                            <div
+                                v-if="searchMatches.length"
+                                class="absolute left-0 right-0 top-full mt-1.5 rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden divide-y divide-slate-100 z-30"
+                            >
                                 <button
+                                    v-for="p in searchMatches"
+                                    :key="p.id"
                                     type="button"
-                                    class="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-700"
+                                    class="w-full px-4 py-2.5 text-left hover:bg-violet-50 flex items-center justify-between gap-3 text-xs transition"
                                     @click="addToCart(p)"
                                 >
-                                    <Plus class="h-3.5 w-3.5" /> Agregar
+                                    <div class="min-w-0">
+                                        <p class="font-bold text-slate-900 truncate">{{ p.name }}</p>
+                                        <p class="text-[11px] text-slate-500 truncate">
+                                            {{ p.sku }} • {{ p.presentations[0]?.name }}
+                                            <span v-if="p.aisle_location" class="text-violet-700 font-semibold"> • {{ p.aisle_location }}</span>
+                                        </p>
+                                    </div>
+                                    <div class="text-right shrink-0">
+                                        <p class="font-extrabold text-violet-700">{{ money(resolvePrice(p.presentations[0])) }}</p>
+                                        <p class="text-[10px]" :class="p.available_base_stock > 0 ? 'text-emerald-600' : 'text-rose-600'">
+                                            Stock: {{ p.available_base_stock }}
+                                        </p>
+                                    </div>
                                 </button>
                             </div>
-                        </article>
+                        </div>
+
+                        <button
+                            type="button"
+                            class="hidden sm:inline-flex items-center gap-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-300 px-3.5 py-3 text-xs font-bold text-amber-900 shrink-0"
+                            :disabled="!cart.length"
+                            :class="!cart.length ? 'opacity-50' : ''"
+                            title="Dejar esta cuenta en espera (F6)"
+                            @click="holdCurrentTicket"
+                        >
+                            <PauseCircle class="h-4 w-4" /> Espera (F6)
+                        </button>
+                    </form>
+
+                    <div v-if="lastScanNotice" class="mt-1.5 flex items-center justify-between text-[11px] font-semibold text-violet-800 px-1">
+                        <span>{{ lastScanNotice }}</span>
+                        <span class="text-slate-400">↑↓ seleccionar • Supr quitar</span>
+                    </div>
+                </div>
+
+                <!-- TABLA DE TICKET -->
+                <div class="flex-1 min-h-0 overflow-y-auto">
+                    <table v-if="cart.length" class="w-full text-left border-collapse">
+                        <thead class="sticky top-0 bg-slate-100 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-600 z-10">
+                            <tr>
+                                <th class="px-3 py-2.5 w-10 text-center">#</th>
+                                <th class="px-3 py-2.5">Producto</th>
+                                <th class="px-3 py-2.5">Presentación</th>
+                                <th class="px-3 py-2.5 text-center w-36">Cantidad</th>
+                                <th class="px-3 py-2.5 text-right w-24">P. Unit.</th>
+                                <th class="px-3 py-2.5 text-right w-28">Importe</th>
+                                <th class="px-2 py-2.5 w-10" />
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100 text-xs sm:text-sm">
+                            <tr
+                                v-for="(item, idx) in cart"
+                                :key="`${item.product_id}-${item.presentation_id}`"
+                                class="cursor-pointer transition"
+                                :class="selectedRowIdx === idx ? 'bg-violet-50/90' : 'hover:bg-slate-50'"
+                                @click="selectedRowIdx = idx"
+                            >
+                                <td class="px-3 py-3 text-center font-mono text-xs text-slate-400">{{ idx + 1 }}</td>
+                                <td class="px-3 py-3">
+                                    <p class="font-bold text-slate-900 leading-snug">{{ item.product_name }}</p>
+                                    <p class="text-[11px] text-slate-400 font-mono">{{ item.sku }}</p>
+                                </td>
+                                <td class="px-3 py-3">
+                                    <select
+                                        :value="item.presentation_id"
+                                        class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold max-w-[170px]"
+                                        @change="changeRowPresentation(item, $event.target.value)"
+                                    >
+                                        <option v-for="pr in item.presentations" :key="pr.id" :value="pr.id">
+                                            {{ pr.name }}
+                                        </option>
+                                    </select>
+                                </td>
+                                <td class="px-3 py-3">
+                                    <div class="flex items-center justify-center gap-1">
+                                        <button type="button" class="h-7 w-7 rounded-lg border border-slate-300 bg-white flex items-center justify-center hover:bg-slate-100" @click.stop="item.quantity > 1 ? item.quantity-- : cart.splice(idx, 1)">
+                                            <Minus class="h-3.5 w-3.5" />
+                                        </button>
+                                        <input v-model.number="item.quantity" type="number" min="1" class="w-12 rounded-lg border border-slate-300 bg-white py-1 text-center font-bold text-sm" @click.stop />
+                                        <button type="button" class="h-7 w-7 rounded-lg border border-slate-300 bg-white flex items-center justify-center hover:bg-slate-100" @click.stop="item.quantity++">
+                                            <Plus class="h-3.5 w-3.5" />
+                                        </button>
+                                    </div>
+                                </td>
+                                <td class="px-3 py-3 text-right font-mono text-slate-700">{{ money(item.unit_price) }}</td>
+                                <td class="px-3 py-3 text-right font-mono font-extrabold text-slate-900">{{ money(item.quantity * item.unit_price) }}</td>
+                                <td class="px-2 py-3 text-center">
+                                    <button type="button" class="text-slate-400 hover:text-rose-600 p-1" @click.stop="cart.splice(idx, 1)">
+                                        <Trash2 class="h-4 w-4" />
+                                    </button>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+
+                    <!-- Estado vacío + acceso rápido táctil -->
+                    <div v-else class="p-6 space-y-5">
+                        <div class="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/70 p-6 text-center space-y-1.5">
+                            <ScanBarcode class="h-10 w-10 text-violet-400 mx-auto" />
+                            <p class="text-sm font-bold text-slate-700">Lista para cobrar — Escanea el primer producto</p>
+                            <p class="text-xs text-slate-500">Usa el lector USB, presiona <strong>F9</strong> para el catálogo visual o toca un producto rápido abajo.</p>
+                        </div>
+
+                        <div>
+                            <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">Acceso rápido</p>
+                            <div class="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+                                <button
+                                    v-for="p in effectiveProducts.slice(0, 9)"
+                                    :key="p.id"
+                                    type="button"
+                                    class="text-left rounded-xl border border-slate-200 bg-white hover:border-violet-400 hover:bg-violet-50/40 p-3 transition shadow-sm"
+                                    @click="addToCart(p)"
+                                >
+                                    <div class="flex justify-between items-start gap-2">
+                                        <p class="text-xs font-bold text-slate-900 line-clamp-2">{{ p.name }}</p>
+                                        <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0" :class="p.available_base_stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'">
+                                            {{ p.available_base_stock }}
+                                        </span>
+                                    </div>
+                                    <div class="mt-2 flex items-center justify-between text-[11px]">
+                                        <span class="text-slate-500 truncate">{{ p.presentations[0]?.name }}</span>
+                                        <strong class="text-violet-700 font-mono text-xs">{{ money(resolvePrice(p.presentations[0])) }}</strong>
+                                    </div>
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </section>
 
-            <!-- Ticket / Cobro -->
-            <section class="lg:col-span-5 rounded-2xl border border-slate-200 bg-white p-5 space-y-4 lg:sticky lg:top-20">
-                <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
-                        <ShoppingBag class="h-4 w-4 text-violet-600" />
-                        Ticket Actual ({{ cart.length }})
-                    </h2>
-                    <span class="text-xl font-bold text-violet-700">{{ money(cartTotal) }}</span>
-                </div>
-
-                <!-- Cliente opcional y lista de precios -->
-                <div class="grid grid-cols-2 gap-2 text-xs">
-                    <select v-model="customerId" class="rounded-xl border border-slate-300 px-2.5 py-2 bg-white" @change="onCustomerChange">
-                        <option value="">Público en General</option>
-                        <option v-for="c in props.customers" :key="c.id" :value="c.id">{{ c.name }}</option>
-                    </select>
-                    <select v-model="priceTier" class="rounded-xl border border-slate-300 px-2.5 py-2 bg-white" @change="onCustomerChange">
-                        <option value="public">Precio Público</option>
-                        <option value="wholesale">Precio Mayoreo</option>
-                        <option value="zone">Precio Zona</option>
-                    </select>
-                </div>
-
-                <div v-if="cart.length" class="space-y-2 max-h-64 overflow-y-auto pr-1">
-                    <div
-                        v-for="(item, idx) in cart"
-                        :key="`${item.product_id}-${item.presentation_id}`"
-                        class="rounded-xl bg-slate-50 border border-slate-200/80 p-2.5 flex items-center justify-between gap-2 text-xs"
-                    >
-                        <div class="min-w-0">
-                            <p class="font-bold text-slate-900 truncate">{{ item.product_name }}</p>
-                            <p class="text-[11px] text-slate-500">{{ item.presentation_name }} • {{ money(item.unit_price) }}</p>
-                        </div>
-
-                        <div class="flex items-center gap-1 shrink-0">
-                            <button type="button" class="rounded border border-slate-300 bg-white p-1" @click="item.quantity > 1 ? item.quantity-- : cart.splice(idx, 1)">
-                                <Minus class="h-3 w-3" />
-                            </button>
-                            <input v-model.number="item.quantity" type="number" min="1" class="w-11 rounded border border-slate-300 bg-white py-0.5 text-center font-bold" />
-                            <button type="button" class="rounded border border-slate-300 bg-white p-1" @click="item.quantity++">
-                                <Plus class="h-3 w-3" />
-                            </button>
-                            <button type="button" class="text-rose-500 p-1" @click="cart.splice(idx, 1)">
-                                <Trash2 class="h-3.5 w-3.5" />
-                            </button>
-                        </div>
+            <!-- COLUMNA DERECHA (32%): TOTAL GIGANTE Y COBRO -->
+            <aside class="shrink-0 w-full lg:w-[390px] bg-slate-50 flex flex-col justify-between p-4 gap-3 overflow-y-auto">
+                <div class="space-y-3">
+                    <!-- Cliente y tarifa -->
+                    <div class="grid grid-cols-2 gap-2 text-xs">
+                        <select v-model="customerId" class="rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-medium" @change="onCustomerChange">
+                            <option value="">Público en General</option>
+                            <option v-for="c in props.customers" :key="c.id" :value="c.id">{{ c.name }}</option>
+                        </select>
+                        <select v-model="priceTier" class="rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-semibold" @change="onCustomerChange">
+                            <option value="public">Público</option>
+                            <option value="wholesale">Mayoreo</option>
+                            <option value="zone">Zona</option>
+                        </select>
                     </div>
-                </div>
-                <p v-else class="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
-                    Escanea un dulce o selecciónalo del panel izquierdo para cobrar.
-                </p>
 
-                <!-- Métodos de cobro -->
-                <div class="space-y-3 border-t border-slate-100 pt-3 text-xs">
-                    <div class="grid grid-cols-4 gap-1.5">
+                    <!-- TOTAL GIGANTE -->
+                    <div class="rounded-2xl bg-slate-950 text-white p-4 shadow-lg">
+                        <div class="flex items-center justify-between text-[11px] text-slate-400">
+                            <span class="uppercase tracking-wider font-semibold">Total a cobrar</span>
+                            <span>{{ cartUnitsCount }} art. • {{ cart.length }} lín.</span>
+                        </div>
+                        <p class="text-4xl font-extrabold font-mono text-emerald-400 tracking-tight mt-1 text-right">
+                            {{ money(cartTotal) }}
+                        </p>
+                    </div>
+
+                    <!-- Métodos de cobro -->
+                    <div class="grid grid-cols-4 gap-1.5 text-xs">
                         <button
                             v-for="m in [
                                 { id: 'cash', label: 'Efectivo' },
@@ -881,146 +1481,381 @@ const money = (v) =>
                             ]"
                             :key="m.id"
                             type="button"
-                            class="rounded-xl py-2 font-semibold border transition"
-                            :class="paymentMethod === m.id ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'"
+                            class="rounded-xl py-2.5 font-bold border transition"
+                            :class="paymentMethod === m.id ? 'bg-violet-600 text-white border-violet-600 shadow' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'"
                             @click="paymentMethod = m.id; if (m.id === 'cash') tenderedAmount = cartTotal"
                         >
                             {{ m.label }}
                         </button>
                     </div>
 
-                    <div v-if="paymentMethod === 'cash'" class="rounded-xl bg-emerald-50 border border-emerald-200 p-3 grid grid-cols-2 gap-2">
-                        <div>
-                            <label class="block text-[11px] font-semibold text-emerald-900 mb-1">Recibido ($)</label>
-                            <input v-model.number="tenderedAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-sm font-bold" />
+                    <!-- Efectivo -->
+                    <div v-if="paymentMethod === 'cash'" class="rounded-2xl bg-white border border-emerald-200 p-3 space-y-2.5">
+                        <div class="flex flex-wrap gap-1">
+                            <button
+                                type="button"
+                                class="rounded-lg bg-emerald-100 hover:bg-emerald-200 px-2 py-1 text-[11px] font-bold text-emerald-900"
+                                @click="tenderedAmount = Number(cartTotal.toFixed(2))"
+                            >
+                                Exacto
+                            </button>
+                            <button
+                                v-for="bill in quickBills"
+                                :key="bill"
+                                type="button"
+                                class="rounded-lg bg-slate-100 hover:bg-slate-200 px-2 py-1 text-[11px] font-bold text-slate-800"
+                                @click="tenderedAmount = bill"
+                            >
+                                ${{ bill }}
+                            </button>
                         </div>
-                        <div class="text-right flex flex-col justify-center">
-                            <span class="text-[11px] text-emerald-800">Cambio</span>
-                            <strong class="text-base text-emerald-900">{{ money(changeAmount) }}</strong>
+                        <div class="grid grid-cols-2 gap-2 items-center">
+                            <div>
+                                <label class="block text-[10px] font-bold uppercase text-slate-500">Recibido</label>
+                                <input v-model.number="tenderedAmount" type="number" step="0.01" min="0" class="w-full rounded-xl border border-slate-300 px-2.5 py-2 text-lg font-extrabold font-mono" />
+                            </div>
+                            <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-2 text-right">
+                                <span class="block text-[10px] font-bold uppercase text-emerald-700">Cambio</span>
+                                <strong class="text-xl font-extrabold font-mono text-emerald-900">{{ money(changeAmount) }}</strong>
+                            </div>
                         </div>
                     </div>
 
-                    <div v-else-if="paymentMethod === 'mixed'" class="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3">
+                    <!-- Mixto -->
+                    <div v-else-if="paymentMethod === 'mixed'" class="grid grid-cols-3 gap-2 rounded-2xl bg-white border border-slate-200 p-3 text-xs">
                         <div>
-                            <label class="block text-[10px] font-semibold text-slate-600 mb-1">Efectivo ($)</label>
-                            <input v-model.number="tenderedAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-bold" />
+                            <label class="block text-[10px] font-bold text-slate-500 mb-1">Efectivo</label>
+                            <input v-model.number="tenderedAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold font-mono" />
                         </div>
                         <div>
-                            <label class="block text-[10px] font-semibold text-slate-600 mb-1">Tarjeta ($)</label>
-                            <input v-model.number="cardAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-bold" />
+                            <label class="block text-[10px] font-bold text-slate-500 mb-1">Tarjeta</label>
+                            <input v-model.number="cardAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold font-mono" />
                         </div>
                         <div>
-                            <label class="block text-[10px] font-semibold text-slate-600 mb-1">Transf. ($)</label>
-                            <input v-model.number="transferAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-bold" />
+                            <label class="block text-[10px] font-bold text-slate-500 mb-1">Transf.</label>
+                            <input v-model.number="transferAmount" type="number" step="0.01" min="0" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-bold font-mono" />
                         </div>
                     </div>
 
-                    <div v-if="paymentMethod === 'card' || paymentMethod === 'mixed'" class="grid grid-cols-2 gap-2 rounded-xl bg-sky-50 border border-sky-200 p-2.5">
-                        <input v-model="authCode" type="text" placeholder="No. Autorización (terminal)" class="rounded-lg border border-sky-300 bg-white px-2.5 py-1.5" />
+                    <!-- Tarjeta -->
+                    <div v-if="paymentMethod === 'card' || paymentMethod === 'mixed'" class="grid grid-cols-2 gap-2 rounded-2xl bg-sky-50 border border-sky-200 p-2.5 text-xs">
+                        <input v-model="authCode" type="text" placeholder="No. Autorización" class="rounded-lg border border-sky-300 bg-white px-2.5 py-1.5" />
                         <input v-model="cardLast4" type="text" maxlength="4" placeholder="Últimos 4 dígitos" class="rounded-lg border border-sky-300 bg-white px-2.5 py-1.5" />
                     </div>
 
-                    <div v-if="paymentMethod === 'transfer' || paymentMethod === 'mixed'" class="space-y-2 rounded-xl bg-amber-50 border border-amber-200 p-2.5">
+                    <!-- Transferencia -->
+                    <div v-if="paymentMethod === 'transfer' || paymentMethod === 'mixed'" class="space-y-2 rounded-2xl bg-amber-50 border border-amber-200 p-2.5 text-xs">
                         <div class="grid grid-cols-2 gap-2">
                             <input v-model="bankName" type="text" placeholder="Banco emisor" class="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5" />
-                            <input v-model="transferReference" type="text" placeholder="Folio / Clave rastreo" class="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5" />
+                            <input v-model="transferReference" type="text" placeholder="Folio / Rastreo" class="rounded-lg border border-amber-300 bg-white px-2.5 py-1.5" />
                         </div>
                         <label class="flex items-center gap-2 text-[11px] font-semibold text-amber-900">
                             <input v-model="transferVerified" type="checkbox" class="rounded border-amber-400 text-emerald-600" />
-                            Transferencia ya confirmada en banco (si no, queda "Por verificar")
+                            Confirmada en banco
                         </label>
                     </div>
+                </div>
 
-                    <p class="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg" :class="(paymentMethod === 'cash' || (paymentMethod === 'mixed' && Number(tenderedAmount) > 0)) ? 'bg-emerald-50 text-emerald-800' : 'bg-slate-100 text-slate-600'">
-                        Cajón de dinero: {{ (paymentMethod === 'cash' || (paymentMethod === 'mixed' && Number(tenderedAmount) > 0)) ? 'Se abrirá al cobrar (efectivo)' : 'NO se abre (solo tarjeta / transferencia)' }}
-                    </p>
+                <!-- Botón gigante COBRAR -->
+                <div class="space-y-2 pt-2 border-t border-slate-200">
+                    <div
+                        class="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-center"
+                        :class="willOpenDrawer ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'"
+                    >
+                        Cajón: {{ willOpenDrawer ? 'Se abrirá al cobrar' : 'NO se abre (tarjeta / transf.)' }}
+                    </div>
 
                     <button
                         type="button"
                         :disabled="!cart.length || saleForm.processing"
-                        class="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        class="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 py-4 text-base font-extrabold text-white shadow-lg shadow-emerald-600/25 transition active:scale-[0.99]"
                         @click="submitSale"
                     >
-                        <CreditCard class="h-4 w-4" />
-                        {{ isOnline ? 'Cobrar e Imprimir Ticket' : 'Cobrar Offline (En Cola)' }} ({{ money(cartTotal) }})
+                        <CreditCard class="h-5 w-5" />
+                        COBRAR (F12) • {{ money(cartTotal) }}
                     </button>
                 </div>
-            </section>
+            </aside>
+        </main>
+
+        <!-- BARRA INFERIOR DE TECLAS DE FUNCIÓN (ESTILO FARMACIAS GDL / OXXO) -->
+        <footer
+            v-if="effectiveActiveSession"
+            class="shrink-0 bg-slate-950 border-t border-slate-800 px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto"
+        >
+            <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-[11px] font-extrabold text-white shrink-0"
+                @click="menuModalOpen = true"
+            >
+                <Menu class="h-3.5 w-3.5" /> F1 Funciones
+            </button>
+            <button type="button" class="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 shrink-0" @click="focusScanner">
+                <strong class="text-violet-300">F2</strong> Escáner
+            </button>
+            <button type="button" class="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 shrink-0" @click="openPriceChecker">
+                <strong class="text-emerald-300">F3</strong> Precio
+            </button>
+            <button type="button" class="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 shrink-0" @click="openLocator">
+                <strong class="text-sky-300">F4</strong> Ubicación / Suc.
+            </button>
+            <button type="button" class="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 shrink-0" @click="holdCurrentTicket">
+                <strong class="text-amber-300">F6</strong> Espera ({{ heldTickets.length }})
+            </button>
+            <button type="button" class="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 shrink-0" @click="closeAllFunctionModals(); salesModalOpen = true">
+                <strong class="text-indigo-300">F8</strong> Tickets ({{ allShiftSales.length }})
+            </button>
+            <button type="button" class="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 shrink-0" @click="closeAllFunctionModals(); catalogModalOpen = true">
+                <strong class="text-fuchsia-300">F9</strong> Catálogo
+            </button>
+            <button type="button" class="rounded-lg bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 shrink-0" @click="openCutModal">
+                <strong class="text-rose-300">F10</strong> Corte X/Z
+            </button>
+            <button type="button" class="ml-auto rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-[11px] font-extrabold text-white shrink-0" :disabled="!cart.length" @click="submitSale">
+                <strong>F12</strong> Cobrar
+            </button>
+        </footer>
+
+        <!-- ========================================================== -->
+        <!-- MODALES DE FUNCIONES DEL CAJERO                            -->
+        <!-- ========================================================== -->
+
+        <!-- F1: Menú de Funciones -->
+        <div v-if="menuModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4" @click.self="menuModalOpen = false">
+            <div class="w-full max-w-2xl rounded-3xl bg-white shadow-2xl overflow-hidden">
+                <div class="flex items-center justify-between bg-slate-900 text-white px-5 py-3.5">
+                    <h3 class="text-sm font-bold flex items-center gap-2"><Menu class="h-4 w-4 text-violet-400" /> Menú de Funciones de Caja</h3>
+                    <button type="button" class="text-slate-400 hover:text-white" @click="menuModalOpen = false"><X class="h-5 w-5" /></button>
+                </div>
+                <div class="p-5 grid gap-3 sm:grid-cols-3">
+                    <button
+                        v-for="fn in functionTiles"
+                        :key="fn.key"
+                        type="button"
+                        class="text-left rounded-2xl border border-slate-200 hover:border-violet-400 hover:shadow-md p-4 space-y-2 transition"
+                        @click="fn.action()"
+                    >
+                        <div class="flex items-center justify-between">
+                            <span class="flex h-9 w-9 items-center justify-center rounded-xl" :class="fn.color">
+                                <component :is="fn.icon" class="h-5 w-5" />
+                            </span>
+                            <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-bold text-slate-600">{{ fn.key }}</span>
+                        </div>
+                        <p class="text-xs font-bold text-slate-900">{{ fn.label }}</p>
+                        <p class="text-[11px] text-slate-500">{{ fn.desc }}</p>
+                    </button>
+                </div>
+            </div>
         </div>
 
-        <!-- TAB 2: TICKETS DEL TURNO -->
-        <section v-if="activeTab === 'sales'" class="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-            <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <Receipt class="h-4 w-4 text-violet-600" />
-                Ventas Realizadas en este Turno ({{ props.recentSales.length }})
-            </h2>
-            <div v-if="props.recentSales.length" class="space-y-2">
-                <div v-for="s in props.recentSales" :key="s.id" class="rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                        <p class="font-mono font-bold text-slate-900">{{ s.folio }} <span class="font-sans font-normal text-slate-500">• {{ s.sold_at }}</span></p>
-                        <p class="text-slate-600">{{ s.customer_name }} • Método: <strong class="uppercase">{{ s.payment_method }}</strong></p>
+        <!-- F3: Consultar Precio -->
+        <div v-if="priceModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4" @click.self="priceModalOpen = false">
+            <div class="w-full max-w-lg rounded-3xl bg-white shadow-2xl overflow-hidden">
+                <div class="flex items-center justify-between bg-emerald-700 text-white px-5 py-3.5">
+                    <h3 class="text-sm font-bold flex items-center gap-2"><Tag class="h-4 w-4" /> Verificador de Precio (F3)</h3>
+                    <button type="button" class="text-emerald-200 hover:text-white" @click="priceModalOpen = false"><X class="h-5 w-5" /></button>
+                </div>
+                <div class="p-5 space-y-4">
+                    <form class="flex gap-2" @submit.prevent="runPriceCheck()">
+                        <input v-model="priceQuery" type="text" autofocus placeholder="Escanea o escribe SKU / nombre..." class="flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold" />
+                        <button type="submit" class="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white">Consultar</button>
+                    </form>
+
+                    <div v-if="priceMatch && priceMatch !== 'not_found'" class="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+                        <div class="flex justify-between items-start gap-2">
+                            <div>
+                                <p class="text-base font-extrabold text-slate-900">{{ priceMatch.name }}</p>
+                                <p class="text-xs text-slate-500">{{ priceMatch.sku }} <span v-if="priceMatch.aisle_location" class="text-violet-700 font-semibold">• {{ priceMatch.aisle_location }}</span></p>
+                            </div>
+                            <span class="rounded-full bg-white border border-emerald-300 px-2.5 py-0.5 text-xs font-bold text-emerald-800">Stock aquí: {{ priceMatch.available_base_stock }}</span>
+                        </div>
+
+                        <div v-for="pr in priceMatch.presentations" :key="pr.id" class="rounded-xl bg-white border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <p class="text-xs font-bold text-slate-900">{{ pr.name }}</p>
+                                <p class="text-[10px] font-mono text-slate-400">{{ pr.barcode || 'Sin código' }}</p>
+                            </div>
+                            <div class="flex items-center gap-3 text-right">
+                                <div>
+                                    <p class="text-[10px] text-slate-500">Público</p>
+                                    <p class="text-lg font-extrabold font-mono text-emerald-700">{{ money(pr.price_public) }}</p>
+                                </div>
+                                <div>
+                                    <p class="text-[10px] text-slate-500">Mayoreo</p>
+                                    <p class="text-xs font-bold font-mono text-slate-700">{{ money(pr.price_wholesale) }}</p>
+                                </div>
+                                <button type="button" class="rounded-lg bg-violet-600 px-2.5 py-1.5 text-[11px] font-bold text-white" @click="addToCart(priceMatch, pr); priceModalOpen = false">
+                                    + Ticket
+                                </button>
+                            </div>
+                        </div>
                     </div>
-                    <div class="flex items-center gap-2">
-                        <strong class="text-sm text-emerald-700 mr-1">{{ money(s.total_amount) }}</strong>
-                        <button type="button" class="inline-flex items-center gap-1 rounded-xl border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100" title="Enviar ticket por WhatsApp" @click="shareWhatsapp(s)">
-                            <MessageCircle class="h-3.5 w-3.5" /> WA
-                        </button>
-                        <button type="button" class="inline-flex items-center gap-1 rounded-xl border border-slate-300 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50" @click="ticketSale = s">
-                            <Printer class="h-3.5 w-3.5" /> Ticket
-                        </button>
-                    </div>
+                    <p v-else-if="priceMatch === 'not_found'" class="text-center text-xs text-rose-600 font-semibold py-4">Producto no encontrado.</p>
                 </div>
             </div>
-            <p v-else class="text-xs text-slate-500">Aún no se registran ventas en este turno.</p>
-        </section>
+        </div>
 
-        <!-- TAB 3: HISTORIAL CORTES Z -->
-        <section v-if="activeTab === 'cuts'" class="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-            <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
-                <History class="h-4 w-4 text-slate-700" />
-                Historial de Cortes Z Cerrados
-            </h2>
-            <div v-if="props.closedSessions.length" class="space-y-2.5">
-                <div v-for="c in props.closedSessions" :key="c.id" class="rounded-xl border border-slate-200 p-4 text-xs grid gap-2 sm:grid-cols-4">
-                    <div>
-                        <p class="font-bold text-slate-900">{{ c.location_name }}</p>
-                        <p class="text-slate-500">{{ c.opened_at }} → {{ c.closed_at }}</p>
-                    </div>
-                    <div>
-                        <p class="text-slate-500">Fondo + Efectivo</p>
-                        <p class="font-bold">{{ money(c.opening_amount) }} + {{ money(c.cash_sales_total) }}</p>
-                    </div>
-                    <div>
-                        <p class="text-slate-500">Tarjeta / Transf.</p>
-                        <p class="font-bold">{{ money(c.card_sales_total) }} / {{ money(c.transfer_sales_total) }}</p>
-                    </div>
-                    <div class="sm:text-right">
-                        <p class="text-slate-500">Contado / Diferencia</p>
-                        <p class="font-bold" :class="c.difference_amount < 0 ? 'text-rose-600' : 'text-emerald-700'">
-                            {{ money(c.closing_counted_amount) }} ({{ c.difference_amount >= 0 ? '+' : '' }}{{ money(c.difference_amount) }})
-                        </p>
-                    </div>
+        <!-- F4: Buscar Producto / Pasillo / Existencias en Otras Sucursales -->
+        <div v-if="locatorModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4" @click.self="locatorModalOpen = false">
+            <div class="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-3xl bg-white shadow-2xl overflow-hidden">
+                <div class="flex items-center justify-between bg-sky-700 text-white px-5 py-3.5 shrink-0">
+                    <h3 class="text-sm font-bold flex items-center gap-2"><MapPin class="h-4 w-4" /> Ubicación, Pasillo y Existencias en Otras Sucursales (F4)</h3>
+                    <button type="button" class="text-sky-200 hover:text-white" @click="locatorModalOpen = false"><X class="h-5 w-5" /></button>
+                </div>
+                <div class="p-4 border-b border-slate-100 shrink-0">
+                    <form class="flex gap-2" @submit.prevent="runLocatorSearch">
+                        <input v-model="locatorQuery" type="text" autofocus placeholder="Buscar producto, SKU o código de barras..." class="flex-1 rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" />
+                        <button type="submit" class="rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white">Buscar</button>
+                    </form>
+                </div>
+                <div class="p-4 overflow-y-auto space-y-3">
+                    <p v-if="locatorLoading" class="text-center text-xs text-slate-500 py-6">Consultando sucursales...</p>
+                    <article v-for="p in locatorResults" :key="p.id" class="rounded-2xl border border-slate-200 p-4 space-y-2.5">
+                        <div class="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                                <p class="text-sm font-bold text-slate-900">{{ p.name }}</p>
+                                <p class="text-[11px] text-slate-500">{{ p.sku }} • {{ p.base_unit_name }}</p>
+                            </div>
+                            <span class="inline-flex items-center gap-1 rounded-full bg-violet-100 text-violet-800 px-3 py-1 text-[11px] font-bold">
+                                <MapPin class="h-3 w-3" /> {{ p.aisle_location || 'Sin pasillo asignado' }}
+                            </span>
+                        </div>
+                        <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                            <div
+                                v-for="br in p.branches"
+                                :key="br.location_id"
+                                class="rounded-xl border px-3 py-2 text-xs"
+                                :class="br.is_current ? 'border-violet-400 bg-violet-50' : 'border-slate-200 bg-slate-50'"
+                            >
+                                <p class="font-bold text-slate-800 truncate">{{ br.name }}</p>
+                                <p class="font-extrabold text-sm" :class="br.available_quantity > 0 ? 'text-emerald-700' : 'text-rose-600'">
+                                    {{ br.available_quantity }} disp.
+                                </p>
+                                <p v-if="br.aisle_location" class="text-[10px] text-slate-500">{{ br.aisle_location }}</p>
+                            </div>
+                        </div>
+                    </article>
                 </div>
             </div>
-            <p v-else class="text-xs text-slate-500">Aún no hay cortes Z cerrados en esta sucursal.</p>
-        </section>
+        </div>
 
-        <!-- Modal Corte X / Cerrar Caja (Corte Z) -->
-        <div v-if="cutModalOpen && effectiveActiveSession" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-            <div class="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4">
+        <!-- F8: Tickets del Turno -->
+        <div v-if="salesModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4" @click.self="salesModalOpen = false">
+            <div class="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-3xl bg-white shadow-2xl overflow-hidden">
+                <div class="flex items-center justify-between bg-slate-900 text-white px-5 py-3.5 shrink-0">
+                    <h3 class="text-sm font-bold flex items-center gap-2"><Receipt class="h-4 w-4 text-indigo-400" /> Tickets del Turno ({{ allShiftSales.length }})</h3>
+                    <button type="button" class="text-slate-400 hover:text-white" @click="salesModalOpen = false"><X class="h-5 w-5" /></button>
+                </div>
+                <div class="p-4 overflow-y-auto space-y-2">
+                    <div v-for="s in allShiftSales" :key="s.client_uuid || s.id" class="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div>
+                            <p class="font-mono font-bold text-slate-900">{{ s.folio }} <span class="font-sans font-normal text-slate-500">• {{ s.sold_at }}</span></p>
+                            <p class="text-slate-600">{{ s.customer_name }} • <strong class="uppercase">{{ s.payment_method }}</strong></p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <strong class="text-sm text-emerald-700">{{ money(s.total_amount) }}</strong>
+                            <button type="button" class="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800 inline-flex items-center gap-1" @click="shareWhatsapp(s)">
+                                <MessageCircle class="h-3.5 w-3.5" /> WA
+                            </button>
+                            <button type="button" class="rounded-lg border border-slate-300 px-2.5 py-1 font-semibold text-slate-700 inline-flex items-center gap-1" @click="salesModalOpen = false; ticketSale = s">
+                                <Printer class="h-3.5 w-3.5" /> Ticket
+                            </button>
+                        </div>
+                    </div>
+                    <p v-if="!allShiftSales.length" class="text-center text-xs text-slate-500 py-6">Aún no hay ventas en este turno.</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- F9: Catálogo Rápido Visual -->
+        <div v-if="catalogModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4" @click.self="catalogModalOpen = false">
+            <div class="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-3xl bg-white shadow-2xl overflow-hidden">
+                <div class="flex items-center justify-between bg-slate-900 text-white px-5 py-3.5 shrink-0">
+                    <h3 class="text-sm font-bold flex items-center gap-2"><Grid3X3 class="h-4 w-4 text-fuchsia-400" /> Catálogo Rápido (F9)</h3>
+                    <button type="button" class="text-slate-400 hover:text-white" @click="catalogModalOpen = false"><X class="h-5 w-5" /></button>
+                </div>
+                <div class="p-4 border-b border-slate-100 shrink-0">
+                    <div class="relative">
+                        <Search class="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input v-model="catalogQuery" type="text" autofocus placeholder="Filtrar producto..." class="w-full rounded-xl border border-slate-300 pl-9 pr-3 py-2 text-sm" />
+                    </div>
+                </div>
+                <div class="p-4 overflow-y-auto grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    <article v-for="p in catalogFiltered" :key="p.id" class="rounded-2xl border border-slate-200 p-3.5 space-y-2 flex flex-col justify-between">
+                        <div>
+                            <div class="flex justify-between items-start gap-2">
+                                <h4 class="text-xs font-bold text-slate-900">{{ p.name }}</h4>
+                                <span class="rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0" :class="p.available_base_stock > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'">
+                                    {{ p.available_base_stock }}
+                                </span>
+                            </div>
+                            <div class="mt-2 flex flex-wrap gap-1">
+                                <button
+                                    v-for="pres in p.presentations"
+                                    :key="pres.id"
+                                    type="button"
+                                    class="rounded-lg border px-2 py-1 text-[10px] font-bold"
+                                    :class="getSelectedPresentation(p)?.id === pres.id ? 'border-violet-600 bg-violet-50 text-violet-900' : 'border-slate-300 text-slate-700'"
+                                    @click="selectedPresentationByProduct[p.id] = pres.id"
+                                >
+                                    {{ pres.name }}
+                                </button>
+                            </div>
+                        </div>
+                        <div v-if="getSelectedPresentation(p)" class="flex items-center justify-between pt-2 border-t border-slate-100">
+                            <span class="text-sm font-extrabold font-mono text-violet-700">{{ money(resolvePrice(getSelectedPresentation(p))) }}</span>
+                            <button type="button" class="rounded-xl bg-violet-600 hover:bg-violet-700 px-3 py-1.5 text-xs font-bold text-white" @click="addToCart(p); catalogModalOpen = false">
+                                + Agregar
+                            </button>
+                        </div>
+                    </article>
+                </div>
+            </div>
+        </div>
+
+        <!-- Historial Cortes Z -->
+        <div v-if="cutsModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4" @click.self="cutsModalOpen = false">
+            <div class="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-3xl bg-white shadow-2xl overflow-hidden">
+                <div class="flex items-center justify-between bg-slate-900 text-white px-5 py-3.5 shrink-0">
+                    <h3 class="text-sm font-bold flex items-center gap-2"><History class="h-4 w-4 text-slate-300" /> Cortes Z Anteriores ({{ props.closedSessions.length }})</h3>
+                    <button type="button" class="text-slate-400 hover:text-white" @click="cutsModalOpen = false"><X class="h-5 w-5" /></button>
+                </div>
+                <div class="p-4 overflow-y-auto space-y-2.5">
+                    <div v-for="c in props.closedSessions" :key="c.id" class="rounded-xl border border-slate-200 p-3.5 text-xs grid gap-2 sm:grid-cols-4">
+                        <div>
+                            <p class="font-bold text-slate-900">{{ c.location_name }}</p>
+                            <p class="text-slate-500">{{ c.opened_at }} → {{ c.closed_at }}</p>
+                        </div>
+                        <div>
+                            <p class="text-slate-500">Fondo + Efectivo</p>
+                            <p class="font-bold">{{ money(c.opening_amount) }} + {{ money(c.cash_sales_total) }}</p>
+                        </div>
+                        <div>
+                            <p class="text-slate-500">Tarjeta / Transf.</p>
+                            <p class="font-bold">{{ money(c.card_sales_total) }} / {{ money(c.transfer_sales_total) }}</p>
+                        </div>
+                        <div class="sm:text-right">
+                            <p class="text-slate-500">Contado / Dif.</p>
+                            <p class="font-bold" :class="c.difference_amount < 0 ? 'text-rose-600' : 'text-emerald-700'">
+                                {{ money(c.closing_counted_amount) }} ({{ c.difference_amount >= 0 ? '+' : '' }}{{ money(c.difference_amount) }})
+                            </p>
+                        </div>
+                    </div>
+                    <p v-if="!props.closedSessions.length" class="text-center text-xs text-slate-500 py-6">Aún no hay cortes Z cerrados.</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- F10: Corte X / Cerrar Turno (Z) -->
+        <div v-if="cutModalOpen && effectiveActiveSession" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4" @click.self="cutModalOpen = false">
+            <div class="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl space-y-4">
                 <div class="flex items-center justify-between">
-                    <h3 class="text-base font-bold text-slate-900 flex items-center gap-2">
-                        <DollarSign class="h-4 w-4 text-violet-600" />
-                        Corte X / Cierre de Caja (Z)
-                    </h3>
-                    <button type="button" class="text-slate-400 hover:text-slate-600" @click="cutModalOpen = false">
-                        <X class="h-5 w-5" />
-                    </button>
+                    <h3 class="text-base font-bold text-slate-900 flex items-center gap-2"><DollarSign class="h-4 w-4 text-violet-600" /> Corte X / Cerrar Caja (Z)</h3>
+                    <button type="button" class="text-slate-400 hover:text-slate-600" @click="cutModalOpen = false"><X class="h-5 w-5" /></button>
                 </div>
-
-                <div class="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-xs">
+                <div class="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-xs">
                     <div class="flex justify-between"><span>Fondo inicial:</span><strong>{{ money(effectiveActiveSession.opening_amount) }}</strong></div>
-                    <div class="flex justify-between"><span>Ventas efectivo ({{ effectiveActiveSession.sales_count }} tickets):</span><strong>{{ money(effectiveActiveSession.cash_sales_total) }}</strong></div>
+                    <div class="flex justify-between"><span>Ventas efectivo ({{ effectiveActiveSession.sales_count }} tkts):</span><strong>{{ money(effectiveActiveSession.cash_sales_total) }}</strong></div>
                     <div class="flex justify-between"><span>Ventas tarjeta:</span><strong>{{ money(effectiveActiveSession.card_sales_total) }}</strong></div>
                     <div class="flex justify-between"><span>Ventas transferencia:</span><strong>{{ money(effectiveActiveSession.transfer_sales_total) }}</strong></div>
                     <div class="flex justify-between border-t border-slate-200 pt-1.5 text-sm font-bold text-violet-800">
@@ -1028,51 +1863,30 @@ const money = (v) =>
                         <span>{{ money(effectiveActiveSession.expected_cash_amount) }}</span>
                     </div>
                 </div>
-
                 <form class="space-y-3" @submit.prevent="submitCloseSession">
                     <div>
                         <label class="block text-xs font-semibold text-slate-700 mb-1">Efectivo contado físico ($) *</label>
-                        <input v-model.number="closeForm.closing_counted_amount" type="number" step="0.01" min="0" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold" />
-                        <p class="mt-1 text-xs font-semibold" :class="cutDifferencePreview < 0 ? 'text-rose-600' : 'text-emerald-700'">
+                        <input v-model.number="closeForm.closing_counted_amount" type="number" step="0.01" min="0" required class="w-full rounded-xl border border-slate-300 px-3 py-2 text-base font-bold font-mono" />
+                        <p class="mt-1 text-xs font-bold" :class="cutDifferencePreview < 0 ? 'text-rose-600' : 'text-emerald-700'">
                             Diferencia: {{ cutDifferencePreview >= 0 ? '+' : '' }}{{ money(cutDifferencePreview) }}
                         </p>
                     </div>
-                    <div>
-                        <label class="block text-xs font-semibold text-slate-700 mb-1">Observaciones de cierre</label>
-                        <input v-model="closeForm.notes" type="text" placeholder="Opcional" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
-                    </div>
-                    <div class="flex justify-end gap-2 pt-2">
-                        <button type="button" class="rounded-xl border border-slate-300 px-4 py-2 text-xs" @click="cutModalOpen = false">Seguir Abierta (Corte X)</button>
-                        <button type="submit" :disabled="closeForm.processing" class="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800">
-                            Cerrar Turno (Corte Z)
-                        </button>
+                    <input v-model="closeForm.notes" type="text" placeholder="Observaciones de cierre (opcional)" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs" />
+                    <div class="flex justify-end gap-2 pt-1">
+                        <button type="button" class="rounded-xl border border-slate-300 px-4 py-2 text-xs font-semibold" @click="cutModalOpen = false">Seguir Abierta (X)</button>
+                        <button type="submit" :disabled="closeForm.processing" class="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800">Cerrar Turno (Z)</button>
                     </div>
                 </form>
             </div>
         </div>
 
-        <BarcodeScannerModal
-            :open="scannerOpen"
-            title="Escanear producto en Caja POS"
-            @close="scannerOpen = false"
-            @detected="handleScan"
-        />
-
-        <!-- Modal Desbloqueo PIN Offline -->
-        <div v-if="pinModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4">
+        <!-- Desbloqueo PIN Offline -->
+        <div v-if="pinModalOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4">
             <div class="w-full max-w-xs rounded-2xl bg-white p-5 shadow-2xl space-y-3 text-center">
                 <KeyRound class="h-8 w-8 text-violet-600 mx-auto" />
                 <h3 class="text-sm font-bold text-slate-900">Desbloqueo Offline con PIN</h3>
-                <p class="text-[11px] text-slate-500">Sin internet detectado. Ingresa tu PIN para abrir turno local.</p>
-                <input
-                    v-model="pinInput"
-                    type="password"
-                    inputmode="numeric"
-                    maxlength="6"
-                    placeholder="••••"
-                    class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-center text-lg font-bold tracking-widest"
-                    @keyup.enter="confirmOfflinePin"
-                />
+                <p class="text-[11px] text-slate-500">Sin internet. Ingresa tu PIN para abrir turno local.</p>
+                <input v-model="pinInput" type="password" inputmode="numeric" maxlength="6" placeholder="••••" class="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-center text-lg font-bold tracking-widest" @keyup.enter="confirmOfflinePin" />
                 <p v-if="pinError" class="text-[11px] font-semibold text-rose-600">{{ pinError }}</p>
                 <div class="flex gap-2">
                     <button type="button" class="flex-1 rounded-xl border border-slate-300 py-2 text-xs" @click="pinModalOpen = false">Cancelar</button>
@@ -1081,11 +1895,7 @@ const money = (v) =>
             </div>
         </div>
 
-        <ThermalTicketModal
-            :open="Boolean(ticketSale)"
-            type="pos_sale"
-            :data="ticketSale"
-            @close="ticketSale = null"
-        />
-    </AppLayout>
+        <BarcodeScannerModal :open="scannerOpen" title="Escanear producto en Caja POS" @close="scannerOpen = false" @detected="handleScan" />
+        <ThermalTicketModal :open="Boolean(ticketSale)" type="pos_sale" :data="ticketSale" @close="ticketSale = null; focusScanner()" />
+    </div>
 </template>

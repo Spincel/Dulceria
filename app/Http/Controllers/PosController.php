@@ -11,6 +11,7 @@ use App\Models\PosTerminal;
 use App\Models\Product;
 use App\Models\User;
 use App\Services\PosService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -23,6 +24,18 @@ class PosController extends Controller
     {
         $user = $request->user();
         $canSwitchLocation = $user->canViewAllLocations();
+        $canManageTerminals = $user->hasAnyRole(['admin', 'gerente_general', 'gerente_sucursal']);
+
+        $deviceUuid = $request->string('device_uuid')->trim()->toString()
+            ?: (string) ($request->cookie('dulceria_device_uuid') ?? '');
+
+        $boundTerminal = null;
+        if ($deviceUuid !== '') {
+            $boundTerminal = PosTerminal::with('location')
+                ->where('device_uuid', $deviceUuid)
+                ->where('is_active', true)
+                ->first();
+        }
 
         $posLocations = Location::where('is_active', true)
             ->where('allows_pos', true)
@@ -30,19 +43,24 @@ class PosController extends Controller
             ->orderBy('name')
             ->get(['id', 'code', 'name', 'type', 'address']);
 
-        $selectedLocationId = $canSwitchLocation
-            ? ($request->integer('location_id') ?: ($posLocations->first()?->id ?? Location::value('id')))
-            : ($user->location_id ?: ($posLocations->first()?->id ?? Location::value('id')));
+        $selectedLocationId = $boundTerminal && ! $request->integer('location_id')
+            ? $boundTerminal->location_id
+            : ($canSwitchLocation
+                ? ($request->integer('location_id') ?: ($posLocations->first()?->id ?? Location::value('id')))
+                : ($user->location_id ?: ($posLocations->first()?->id ?? Location::value('id'))));
 
         $terminals = $selectedLocationId
             ? PosTerminal::where('location_id', $selectedLocationId)
                 ->where('is_active', true)
                 ->orderBy('is_backup')
                 ->orderBy('code')
-                ->get(['id', 'location_id', 'code', 'name', 'device_type', 'is_backup', 'current_session_status'])
+                ->get(['id', 'location_id', 'code', 'name', 'device_type', 'is_backup', 'device_uuid', 'current_session_status'])
             : collect();
 
-        $selectedTerminalId = $request->integer('terminal_id') ?: ($terminals->first()?->id ?? null);
+        $selectedTerminalId = $request->integer('terminal_id')
+            ?: ($boundTerminal && $boundTerminal->location_id === (int) $selectedLocationId ? $boundTerminal->id : ($terminals->first()?->id ?? null));
+
+        $activeTerminal = $selectedTerminalId ? $terminals->firstWhere('id', $selectedTerminalId) : null;
 
         $activeSession = $selectedLocationId
             ? PosSession::with(['location', 'terminal', 'parentSession'])
@@ -92,6 +110,7 @@ class PosController extends Controller
                     'category_name' => $p->category?->name,
                     'base_unit_name' => $p->base_unit_name,
                     'available_base_stock' => $stock ? $stock->available_quantity : 0,
+                    'aisle_location' => $stock?->aisle_location,
                     'presentations' => $p->presentations->where('is_active', true)->map(fn ($pr) => [
                         'id' => $pr->id,
                         'name' => $pr->name,
@@ -172,6 +191,19 @@ class PosController extends Controller
             'selectedLocationId' => $selectedLocationId,
             'terminals' => $terminals,
             'selectedTerminalId' => $selectedTerminalId,
+            'canManageTerminals' => $canManageTerminals,
+            'boundTerminal' => $boundTerminal ? [
+                'id' => $boundTerminal->id,
+                'code' => $boundTerminal->code,
+                'name' => $boundTerminal->name,
+                'location_id' => $boundTerminal->location_id,
+                'location_name' => $boundTerminal->location?->name,
+                'device_type' => $boundTerminal->device_type,
+                'is_backup' => (bool) $boundTerminal->is_backup,
+                'device_uuid' => $boundTerminal->device_uuid,
+            ] : null,
+            'activeTerminalName' => $activeTerminal?->name,
+            'activeTerminalCode' => $activeTerminal?->code,
             'otherOpenUserSessions' => $otherOpenUserSessions,
             'activeSession' => $activeSession ? [
                 'id' => $activeSession->id,
@@ -289,5 +321,77 @@ class PosController extends Controller
         $diff = number_format((float) $closed->difference_amount, 2);
 
         return back()->with('success', "Corte Z cerrado. Diferencia en caja: \${$diff}.");
+    }
+
+    /**
+     * Consulta rápida para el cajero (F3/F4): precio, pasillo y stock en TODAS las sucursales/Matriz.
+     */
+    public function productLookup(Request $request): JsonResponse
+    {
+        $q = trim((string) $request->string('q'));
+        $currentLocationId = $request->integer('location_id') ?: $request->user()?->location_id;
+
+        $locations = Location::where('is_active', true)
+            ->orderByDesc('is_central_warehouse')
+            ->orderBy('name')
+            ->get(['id', 'code', 'name', 'type', 'is_central_warehouse', 'allows_pos']);
+
+        $products = Product::query()
+            ->with(['category', 'presentations'])
+            ->where('is_active', true)
+            ->when($q !== '', function ($query) use ($q) {
+                $query->where(function ($sub) use ($q) {
+                    $sub->where('name', 'like', "%{$q}%")
+                        ->orWhere('sku', 'like', "%{$q}%")
+                        ->orWhereHas('presentations', fn ($pr) => $pr->where('barcode', $q)->orWhere('barcode', 'like', "%{$q}%"));
+                });
+            })
+            ->orderBy('name')
+            ->limit(20)
+            ->get();
+
+        $stocksByProduct = InventoryStock::whereIn('product_id', $products->pluck('id'))
+            ->get()
+            ->groupBy('product_id');
+
+        $results = $products->map(function (Product $p) use ($locations, $stocksByProduct, $currentLocationId) {
+            $pStocks = ($stocksByProduct->get($p->id) ?? collect())->keyBy('location_id');
+            $currentStock = $currentLocationId ? $pStocks->get($currentLocationId) : null;
+
+            return [
+                'id' => $p->id,
+                'sku' => $p->sku,
+                'name' => $p->name,
+                'brand' => $p->brand,
+                'category_name' => $p->category?->name,
+                'base_unit_name' => $p->base_unit_name,
+                'aisle_location' => $currentStock?->aisle_location,
+                'presentations' => $p->presentations->where('is_active', true)->map(fn ($pr) => [
+                    'id' => $pr->id,
+                    'name' => $pr->name,
+                    'barcode' => $pr->barcode,
+                    'conversion_factor' => $pr->conversion_factor,
+                    'price_public' => (float) $pr->price_public,
+                    'price_wholesale' => (float) $pr->price_wholesale,
+                    'price_zone' => (float) $pr->price_zone,
+                ])->values(),
+                'branches' => $locations->map(function (Location $loc) use ($pStocks, $currentLocationId) {
+                    $s = $pStocks->get($loc->id);
+
+                    return [
+                        'location_id' => $loc->id,
+                        'code' => $loc->code,
+                        'name' => $loc->name,
+                        'is_central_warehouse' => (bool) $loc->is_central_warehouse,
+                        'is_current' => (int) $loc->id === (int) $currentLocationId,
+                        'quantity_on_hand' => $s ? (int) $s->quantity_on_hand : 0,
+                        'available_quantity' => $s ? (int) $s->available_quantity : 0,
+                        'aisle_location' => $s?->aisle_location,
+                    ];
+                })->values(),
+            ];
+        });
+
+        return response()->json(['items' => $results]);
     }
 }

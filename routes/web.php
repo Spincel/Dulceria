@@ -106,6 +106,7 @@ Route::middleware('auth')->group(function () {
 
     // Etapa 3 + 4B/4E: Punto de Venta (POS), Terminales, Monitor Online/Offline y Verificación de Pagos
     Route::get('/pos', [PosController::class, 'index'])->name('pos.index');
+    Route::get('/pos/product-lookup', [PosController::class, 'productLookup'])->name('pos.product-lookup');
     Route::post('/pos/open', [PosController::class, 'openSession'])->name('pos.open');
     Route::post('/pos/sales', [PosController::class, 'storeSale'])->name('pos.sales.store');
     Route::post('/pos/sessions/{session}/close', [PosController::class, 'closeSession'])->name('pos.sessions.close');
@@ -113,6 +114,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/pos/terminals', [PosTerminalController::class, 'index'])->name('pos.terminals.index');
     Route::post('/pos/terminals', [PosTerminalController::class, 'store'])->name('pos.terminals.store');
     Route::put('/pos/terminals/{terminal}', [PosTerminalController::class, 'update'])->name('pos.terminals.update');
+    Route::post('/pos/terminals/{terminal}/bind-device', [PosTerminalController::class, 'bindDevice'])->name('pos.terminals.bind-device');
+    Route::post('/pos/terminals/{terminal}/unbind-device', [PosTerminalController::class, 'unbindDevice'])->name('pos.terminals.unbind-device');
     Route::post('/pos/sales/{sale}/verify-transfer', [PosTerminalController::class, 'verifyTransfer'])->name('pos.sales.verify-transfer');
 
     // Etapa 4D: Resurtido Sucursal ↔ Matriz, Min/Max y Recomendaciones

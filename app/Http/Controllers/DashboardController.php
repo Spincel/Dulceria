@@ -10,14 +10,32 @@ use App\Models\Product;
 use App\Models\PurchaseReceipt;
 use App\Models\StockTransfer;
 use App\Services\AlertService;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class DashboardController extends Controller
 {
-    public function index(AlertService $alertService): Response
+    public function index(Request $request, AlertService $alertService): Response|RedirectResponse
     {
+        $user = $request->user();
+        if ($user) {
+            if ($user->hasRole('cajero') && ! $user->hasAnyRole(['admin', 'gerente_general', 'gerente_sucursal'])) {
+                return redirect('/pos');
+            }
+            if ($user->hasRole('vendedor_zona') && ! $user->hasAnyRole(['admin', 'gerente_general', 'gerente_sucursal'])) {
+                return redirect('/zona');
+            }
+            if ($user->hasAnyRole(['surtidor', 'repartidor']) && ! $user->hasAnyRole(['admin', 'gerente_general', 'gerente_sucursal', 'almacen_jefe'])) {
+                return redirect('/warehouse/fulfillment');
+            }
+            if ($user->isBranchManager() && ! $user->hasAnyRole(['admin', 'gerente_general'])) {
+                return redirect('/supervisor');
+            }
+        }
+
         $locations = Location::query()->where('is_active', true)->orderByDesc('is_central_warehouse')->get();
 
         $totalProducts = Product::query()->where('is_active', true)->count();

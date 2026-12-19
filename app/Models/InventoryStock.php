@@ -15,6 +15,7 @@ class InventoryStock extends Model
         'quantity_reserved',
         'min_stock',
         'max_stock',
+        'aisle_location',
     ];
 
     protected $appends = ['available_quantity'];

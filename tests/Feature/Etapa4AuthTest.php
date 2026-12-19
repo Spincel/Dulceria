@@ -196,5 +196,24 @@ class Etapa4AuthTest extends TestCase
         $this->actingAs($gerenteSuc)->get('/supervisor')->assertStatus(200);
         $this->actingAs($cajero)->get('/supervisor')->assertStatus(403);
         $this->actingAs($stats)->get('/users')->assertStatus(403);
+
+        // Cajero NO puede ver el Dashboard Matriz `/` (redirige a `/pos`)
+        $this->actingAs($cajero)->get('/')->assertRedirect('/pos');
+        $this->actingAs($gerenteSuc)->get('/')->assertRedirect('/supervisor');
+
+        // Vinculación automática de equipo a Caja (permitido a Gerente, prohibido a Cajero)
+        $term = \App\Models\PosTerminal::where('code', 'CTR-C2')->firstOrFail();
+        $deviceUuid = (string) \Illuminate\Support\Str::uuid();
+
+        $this->actingAs($cajero)->post("/pos/terminals/{$term->id}/bind-device", [
+            'device_uuid' => $deviceUuid,
+        ])->assertStatus(403);
+
+        $this->actingAs($gerenteSuc)->post("/pos/terminals/{$term->id}/bind-device", [
+            'device_uuid' => $deviceUuid,
+        ])->assertRedirect()
+            ->assertCookie('dulceria_device_uuid', $deviceUuid);
+
+        $this->assertSame($deviceUuid, $term->fresh()->device_uuid);
     }
 }

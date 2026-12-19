@@ -50,6 +50,7 @@ class BranchSyncController extends Controller
                     'category_name' => $p->category?->name,
                     'base_unit_name' => $p->base_unit_name,
                     'available_base_stock' => $stock ? $stock->available_quantity : 0,
+                    'aisle_location' => $stock?->aisle_location,
                     'min_stock' => $stock ? (int) $stock->min_stock : 0,
                     'max_stock' => $stock ? (int) $stock->max_stock : 0,
                     'updated_at' => $p->updated_at?->toIso8601String(),

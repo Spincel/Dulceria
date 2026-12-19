@@ -112,6 +112,12 @@ Sistema web moderno (**Laravel 13 + Vue 3 + Inertia.js + Tailwind CSS v4 + PWA O
   - [x] Regla `should_open_drawer` (`cash_amount > 0`) reflejada en UI y adaptador desacoplado `resources/js/utils/printerAdapter.js` (listo para puente local ESC/POS en Windows).
   - [x] Compartir ticket digital por WhatsApp desde `/pos` (Plan B móvil/tablet sin luz).
 
+- **Etapa 4F — Rediseño POS Pantalla Completa (estilo OXXO / Farmacias Guadalajara) y Seguridad Cajero (COMPLETADA):**
+  - [x] Redirección de `/` según rol en `DashboardController` (`cajero` → `/pos`, `gerente_sucursal` → `/supervisor`, `vendedor_zona` → `/zona`, `surtidor`/`repartidor` → `/warehouse/fulfillment`).
+  - [x] Vinculación persistente de equipo a caja (`POST /pos/terminals/{terminal}/bind-device` + cookie `dulceria_device_uuid`) y desvinculación solo para Admin/Gerente.
+  - [x] Migración `2026_12_19_100004_add_aisle_location_to_inventory_stocks` (`aisle_location` por sucursal) y endpoint `GET /pos/product-lookup` (pasillo + existencias en todas las sucursales/Matriz).
+  - [x] `resources/js/Pages/Pos/Index.vue` en **pantalla completa sin menú lateral**: pantalla dedicada de *Inicio de Turno* (logo, saludo, reloj en vivo, caja vinculada, botones de fondo inicial y botón grande `INICIAR TURNO`), tabla de ticket enfocada a escáner/teclado, cuentas en espera (`F6` persistidas en `localStorage`), barra inferior de teclas `F1`–`F12` (menú `F1`, escáner `F2`, verificador de precio `F3`, ubicación/otras sucursales `F4`, espera `F6`, tickets `F8`, catálogo visual `F9`, Corte X/Z `F10`, cobrar `F12`) y billetes rápidos.
+
 ### Pendiente — Etapa 5 (Empaquetado Windows, Analítica ABC/Utilidades, Tienda en Línea y Cloud)
 - [ ] Dashboard de rotación ABC y utilidades por sucursal/producto/zona.
 - [ ] Empaquetado opcional Windows (Tauri/Electron o agente local ESC/POS para impresión silenciosa y pulso físico al cajón RJ11).

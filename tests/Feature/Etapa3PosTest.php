@@ -76,5 +76,15 @@ class Etapa3PosTest extends TestCase
         $session->refresh();
         $this->assertSame('closed', $session->status);
         $this->assertEquals(0.00, (float) $session->difference_amount);
+
+        // Consulta rápida F4: pasillo + existencias en todas las sucursales
+        InventoryStock::where('location_id', $matrizTienda->id)
+            ->where('product_id', $product->id)
+            ->update(['aisle_location' => 'Pasillo 2 • Estante B']);
+
+        $this->getJson("/pos/product-lookup?q=Mazap&location_id={$matrizTienda->id}")
+            ->assertOk()
+            ->assertJsonPath('items.0.aisle_location', 'Pasillo 2 • Estante B')
+            ->assertJsonStructure(['items' => [['id', 'sku', 'name', 'presentations', 'branches']]]);
     }
 }

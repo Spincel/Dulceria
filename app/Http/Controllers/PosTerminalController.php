@@ -208,4 +208,47 @@ class PosTerminalController extends Controller
             'connection_status' => $terminal->fresh()->connectionStatus(),
         ]);
     }
+
+    public function bindDevice(Request $request, PosTerminal $terminal): RedirectResponse
+    {
+        $user = $request->user();
+        if (! $user->hasAnyRole(['admin', 'gerente_general', 'gerente_sucursal'])) {
+            abort(403, 'Solo Admin o Gerente puede vincular equipos a una caja.');
+        }
+
+        $validated = $request->validate([
+            'device_uuid' => ['required', 'uuid'],
+        ]);
+
+        // Si otro terminal tenía este mismo UUID, liberarlo primero
+        PosTerminal::where('device_uuid', $validated['device_uuid'])
+            ->where('id', '!=', $terminal->id)
+            ->update(['device_uuid' => null]);
+
+        $terminal->update([
+            'device_uuid' => $validated['device_uuid'],
+            'last_seen_at' => now(),
+        ]);
+
+        $cookie = cookie('dulceria_device_uuid', $validated['device_uuid'], 60 * 24 * 365 * 5, '/', null, false, false);
+
+        return redirect()
+            ->route('pos.index', ['location_id' => $terminal->location_id, 'terminal_id' => $terminal->id])
+            ->withCookie($cookie)
+            ->with('success', "Este equipo quedó vinculado permanentemente a {$terminal->name} ({$terminal->code}).");
+    }
+
+    public function unbindDevice(Request $request, PosTerminal $terminal): RedirectResponse
+    {
+        $user = $request->user();
+        if (! $user->hasAnyRole(['admin', 'gerente_general', 'gerente_sucursal'])) {
+            abort(403, 'Solo Admin o Gerente puede desvincular equipos.');
+        }
+
+        $terminal->update(['device_uuid' => null]);
+
+        return back()
+            ->withCookie(cookie()->forget('dulceria_device_uuid'))
+            ->with('success', "Equipo desvinculado de {$terminal->name}.");
+    }
 }
