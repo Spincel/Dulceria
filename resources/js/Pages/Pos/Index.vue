@@ -110,17 +110,20 @@ const paymentModalOpen = ref(false); // F12 Modal de Cobro
 const cashInputRef = ref(null);
 const ticketPrinterError = ref('');
 
-// Tarjeta discreta de última venta (solo folio, total y cambio; se oculta sola en 40s por seguridad)
+// Tarjeta discreta de última venta (solo folio, total, cambio y alertas stock; se oculta sola en 40s por seguridad)
 const LAST_SALE_TTL_SECONDS = 40;
-const lastSaleCard = ref(null); // { folio, total, change, secondsLeft }
+const lastSaleCard = ref(null); // { id, folio, total, change, stockWarnings, supervisorNotified, secondsLeft }
 let lastSaleTimer = null;
 
 const showLastSaleBriefly = (sale) => {
     if (lastSaleTimer) clearInterval(lastSaleTimer);
     lastSaleCard.value = {
+        id: sale.id || null,
         folio: sale.folio,
         total: Number(sale.total_amount || 0),
         change: Number(sale.change_amount || 0),
+        stockWarnings: Array.isArray(sale.stock_warnings) ? sale.stock_warnings : [],
+        supervisorNotified: Boolean(sale.has_stock_discrepancy),
         secondsLeft: LAST_SALE_TTL_SECONDS,
     };
     lastSaleTimer = setInterval(() => {
@@ -136,6 +139,30 @@ const showLastSaleBriefly = (sale) => {
             lastSaleTimer = null;
         }
     }, 1000);
+};
+
+const notifySupervisorStock = async () => {
+    if (!lastSaleCard.value?.id || lastSaleCard.value.supervisorNotified || !navigator.onLine) return;
+    const summary = lastSaleCard.value.stockWarnings
+        .map((w) => `${w.product_name} (sistema: ${w.system_qty})`)
+        .join(', ');
+    try {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+        const res = await fetch(`/pos/sales/${lastSaleCard.value.id}/flag-discrepancy`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
+            },
+            body: JSON.stringify({ note: `Revisar físico vs sistema: ${summary}` }),
+        });
+        if (res.ok && lastSaleCard.value) {
+            lastSaleCard.value.supervisorNotified = true;
+        }
+    } catch {
+        // Sin red momentánea
+    }
 };
 
 const dismissLastSaleCard = () => {
@@ -1022,6 +1049,24 @@ const submitSale = async () => {
         const snap = await loadBranchSnapshot();
         offlinePendingSales.value = snap.pendingSales || [];
 
+        // Calcular alertas locales de stock bajo / agotado tras esta venta offline
+        const localWarnings = [];
+        const seenProd = new Set();
+        for (const it of saleItems) {
+            if (seenProd.has(it.product_id)) continue;
+            seenProd.add(it.product_id);
+            const pAfter = effectiveProducts.value.find((p) => p.id === it.product_id);
+            if (!pAfter) continue;
+            const qtyAfter = Number(pAfter.available_base_stock || 0);
+            const minSt = Number(pAfter.min_stock || 0);
+            if (qtyAfter <= 0) {
+                localWarnings.push({ product_id: it.product_id, product_name: it.product_name, system_qty: qtyAfter, min_stock: minSt, severity: 'critical', label: 'Sin stock' });
+            } else if (minSt > 0 && qtyAfter <= minSt) {
+                localWarnings.push({ product_id: it.product_id, product_name: it.product_name, system_qty: qtyAfter, min_stock: minSt, severity: 'warning', label: 'Stock bajo' });
+            }
+        }
+        localSale.stock_warnings = localWarnings;
+
         if (offlineSession.value) {
             offlineSession.value.sales_count += 1;
             offlineSession.value.cash_sales_total += cashNet;
@@ -1725,6 +1770,35 @@ const functionTiles = computed(() => [
                                 <strong class="font-mono text-base text-emerald-700">{{ money(lastSaleCard.change) }}</strong>
                             </div>
                         </div>
+
+                        <!-- Alertas discretas de stock bajo / sin stock de lo recién vendido -->
+                        <div v-if="lastSaleCard.stockWarnings?.length" class="pt-2 border-t border-slate-100 space-y-1.5">
+                            <div
+                                v-for="w in lastSaleCard.stockWarnings"
+                                :key="w.product_id"
+                                class="rounded-lg px-2 py-1 text-[11px] font-semibold flex items-center justify-between gap-2"
+                                :class="w.severity === 'critical' ? 'bg-rose-50 text-rose-800 border border-rose-200' : 'bg-amber-50 text-amber-900 border border-amber-200'"
+                            >
+                                <span class="truncate">{{ w.product_name }}</span>
+                                <span class="shrink-0 font-mono text-[10px]">
+                                    Sist.: {{ w.system_qty }} ({{ w.label }})
+                                </span>
+                            </div>
+
+                            <button
+                                v-if="lastSaleCard.id && isOnline"
+                                type="button"
+                                :disabled="lastSaleCard.supervisorNotified"
+                                class="w-full rounded-lg py-1.5 text-[11px] font-bold transition"
+                                :class="lastSaleCard.supervisorNotified
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-slate-900 hover:bg-slate-800 text-white'"
+                                @click="notifySupervisorStock"
+                            >
+                                {{ lastSaleCard.supervisorNotified ? 'Supervisor notificado' : 'Avisar a supervisor (físico ≠ sistema)' }}
+                            </button>
+                        </div>
+
                         <div class="h-1 w-full rounded-full bg-slate-100 overflow-hidden">
                             <div
                                 class="h-full bg-emerald-500 transition-all duration-1000 ease-linear"

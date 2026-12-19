@@ -109,6 +109,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/pos/product-lookup', [PosController::class, 'productLookup'])->name('pos.product-lookup');
     Route::post('/pos/open', [PosController::class, 'openSession'])->name('pos.open');
     Route::post('/pos/sales', [PosController::class, 'storeSale'])->name('pos.sales.store');
+    Route::post('/pos/sales/{sale}/flag-discrepancy', [PosController::class, 'flagStockDiscrepancy'])->name('pos.sales.flag-discrepancy');
     Route::post('/pos/sessions/{session}/close', [PosController::class, 'closeSession'])->name('pos.sessions.close');
 
     Route::get('/pos/terminals', [PosTerminalController::class, 'index'])->name('pos.terminals.index');

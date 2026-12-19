@@ -94,5 +94,12 @@ class Etapa3PosTest extends TestCase
             ->assertJsonPath('items.0.presentations.0.promo_active', true)
             ->assertJsonPath('items.0.presentations.0.promo_badge', 'PROMO 3x2')
             ->assertJsonStructure(['items' => [['id', 'sku', 'name', 'presentations', 'branches']]]);
+
+        // Cajero reporta discrepancia físico vs sistema al supervisor
+        $this->postJson("/pos/sales/{$sale->id}/flag-discrepancy", [
+            'note' => 'Sistema dice 0 pero hay 3 bolsas físicas',
+        ])->assertOk()->assertJson(['ok' => true]);
+
+        $this->assertTrue($sale->fresh()->has_stock_discrepancy);
     }
 }

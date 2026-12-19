@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Events\PosTerminalUpdated;
 use App\Models\Customer;
 use App\Models\InventoryStock;
 use App\Models\Location;
@@ -110,6 +111,7 @@ class PosController extends Controller
                     'category_name' => $p->category?->name,
                     'base_unit_name' => $p->base_unit_name,
                     'available_base_stock' => $stock ? $stock->available_quantity : 0,
+                    'min_stock' => $stock ? (int) $stock->min_stock : 0,
                     'aisle_location' => $stock?->aisle_location,
                     'presentations' => $p->presentations->where('is_active', true)->map(fn ($pr) => [
                         'id' => $pr->id,
@@ -132,37 +134,73 @@ class PosController extends Controller
                 ->latest('id')
                 ->limit(30)
                 ->get()
-                ->map(fn (PosSale $s) => [
-                    'id' => $s->id,
-                    'folio' => $s->folio,
-                    'location_name' => $s->location?->name,
-                    'customer_name' => $s->customer?->name ?? 'Público en General',
-                    'price_tier' => $s->price_tier,
-                    'payment_method' => $s->payment_method,
-                    'total_amount' => (float) $s->total_amount,
-                    'cash_amount' => (float) $s->cash_amount,
-                    'card_amount' => (float) $s->card_amount,
-                    'transfer_amount' => (float) $s->transfer_amount,
-                    'tendered_amount' => (float) $s->tendered_amount,
-                    'change_amount' => (float) $s->change_amount,
-                    'reference' => $s->payment_reference,
-                    'payment_verification_status' => $s->payment_verification_status,
-                    'card_last4' => $s->card_last4,
-                    'auth_code' => $s->auth_code,
-                    'bank_name' => $s->bank_name,
-                    'transfer_reference' => $s->transfer_reference,
-                    'should_open_drawer' => (bool) $s->should_open_drawer,
-                    'has_stock_discrepancy' => (bool) $s->has_stock_discrepancy,
-                    'sold_at' => $s->sold_at?->format('d/m/Y H:i'),
-                    'items' => $s->items->map(fn ($i) => [
-                        'id' => $i->id,
-                        'product_name' => $i->product?->name,
-                        'presentation_name' => $i->presentation?->name,
-                        'quantity' => $i->quantity,
-                        'unit_price' => (float) $i->unit_price,
-                        'subtotal' => (float) $i->subtotal,
-                    ])->values(),
-                ])
+                ->map(function (PosSale $s, int $idx) use ($stocks) {
+                    $stockWarnings = [];
+                    if ($idx === 0) {
+                        $seen = [];
+                        foreach ($s->items as $item) {
+                            if (isset($seen[$item->product_id])) {
+                                continue;
+                            }
+                            $seen[$item->product_id] = true;
+                            $st = $stocks->get($item->product_id);
+                            $qtyOnHand = $st ? (int) $st->quantity_on_hand : 0;
+                            $minStock = $st ? (int) $st->min_stock : 0;
+                            if ($qtyOnHand <= 0) {
+                                $stockWarnings[] = [
+                                    'product_id' => $item->product_id,
+                                    'product_name' => $item->product?->name,
+                                    'system_qty' => $qtyOnHand,
+                                    'min_stock' => $minStock,
+                                    'severity' => 'critical',
+                                    'label' => 'Sin stock',
+                                ];
+                            } elseif ($minStock > 0 && $qtyOnHand <= $minStock) {
+                                $stockWarnings[] = [
+                                    'product_id' => $item->product_id,
+                                    'product_name' => $item->product?->name,
+                                    'system_qty' => $qtyOnHand,
+                                    'min_stock' => $minStock,
+                                    'severity' => 'warning',
+                                    'label' => 'Stock bajo',
+                                ];
+                            }
+                        }
+                    }
+
+                    return [
+                        'id' => $s->id,
+                        'folio' => $s->folio,
+                        'location_name' => $s->location?->name,
+                        'customer_name' => $s->customer?->name ?? 'Público en General',
+                        'price_tier' => $s->price_tier,
+                        'payment_method' => $s->payment_method,
+                        'total_amount' => (float) $s->total_amount,
+                        'cash_amount' => (float) $s->cash_amount,
+                        'card_amount' => (float) $s->card_amount,
+                        'transfer_amount' => (float) $s->transfer_amount,
+                        'tendered_amount' => (float) $s->tendered_amount,
+                        'change_amount' => (float) $s->change_amount,
+                        'reference' => $s->payment_reference,
+                        'payment_verification_status' => $s->payment_verification_status,
+                        'card_last4' => $s->card_last4,
+                        'auth_code' => $s->auth_code,
+                        'bank_name' => $s->bank_name,
+                        'transfer_reference' => $s->transfer_reference,
+                        'should_open_drawer' => (bool) $s->should_open_drawer,
+                        'has_stock_discrepancy' => (bool) $s->has_stock_discrepancy,
+                        'stock_warnings' => $stockWarnings,
+                        'sold_at' => $s->sold_at?->format('d/m/Y H:i'),
+                        'items' => $s->items->map(fn ($i) => [
+                            'id' => $i->id,
+                            'product_name' => $i->product?->name,
+                            'presentation_name' => $i->presentation?->name,
+                            'quantity' => $i->quantity,
+                            'unit_price' => (float) $i->unit_price,
+                            'subtotal' => (float) $i->subtotal,
+                        ])->values(),
+                    ];
+                })
             : collect();
 
         $closedSessions = $selectedLocationId
@@ -399,5 +437,29 @@ class PosController extends Controller
         });
 
         return response()->json(['items' => $results]);
+    }
+
+    /**
+     * Permite al cajero reportar una diferencia físico vs sistema tras una venta,
+     * notificando al instante al Supervisor y Monitor de Cajas por Reverb.
+     */
+    public function flagStockDiscrepancy(Request $request, PosSale $sale): JsonResponse
+    {
+        $note = trim((string) $request->string('note')) ?: 'Cajero reportó diferencia físico vs sistema al cobrar.';
+
+        $sale->update([
+            'has_stock_discrepancy' => true,
+            'notes' => trim(($sale->notes ? $sale->notes.' | ' : '').$note),
+        ]);
+
+        try {
+            broadcast(new PosTerminalUpdated((int) $sale->location_id, $sale->pos_terminal_id, 'stock_discrepancy'));
+        } catch (\Throwable) {
+        }
+
+        return response()->json([
+            'ok' => true,
+            'message' => 'Supervisor notificado para revisar físico vs sistema.',
+        ]);
     }
 }
